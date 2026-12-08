@@ -1,0 +1,27 @@
+# Port → adapter bindings per profile. Selected by ADAPTERS_PROFILE.
+#   adapter: "python.module:Attribute"   options: keyword arguments for its constructor
+#   decorators: [{adapter, options}] wrapped inner → outer; each receives `inner=`.
+# The container passes `settings` when the constructor accepts it, and a parameter named
+# after a port (e.g. `llm_provider`, `object_store`) receives that port's adapter.
+# Ports not bound in a profile raise a clear error when first used.
+profiles:
+  # Hermetic: unit tests. No LLM is bound, so nothing can reach Claude: non-fillable PDFs come
+  # back as failed extractions, and tests that need an LLM override `llm_provider` with a fake.
+  test:
+    ports:
+      object_store: { adapter: "fleetuw.adapters.memory:InMemoryObjectStore" }
+      form_identifier: { adapter: "fleetuw.adapters.documents.form_identifier:AcordFormIdentifier" }
+      document_extractor: { adapter: "fleetuw.adapters.documents.extractors:VariantDispatchExtractor" }
+
+  # The compose stack and the extraction eval: MinIO and live Claude (Microsoft Foundry by
+  # default, ADR-009). Fillable PDFs never call Claude.
+  local:
+    extends: test
+    ports:
+      object_store: { adapter: "fleetuw.adapters.storage.s3_minio:MinioObjectStore" }
+      llm_provider:
+        adapter: "fleetuw.adapters.llm.anthropic:ClaudeLLM"
+        decorators:
+          - { adapter: "fleetuw.adapters.llm.decorators:PiiRedactingLLM" }
+          - { adapter: "fleetuw.adapters.llm.decorators:MeteredLLM" }
+          - { adapter: "fleetuw.observability.tracing:TracedLLM" }  # outermost: sees the cost

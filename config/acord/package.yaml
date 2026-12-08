@@ -1,0 +1,40 @@
+# The documents of a broker package, in order. Rows of a repeating group fill
+# the documents that take that group in this order: drivers go on ACORD 127 (13 rows) and
+# spill onto ACORD 163 pages (24 rows each); vehicles go on ACORD 129 pages (5 rows each).
+# `{page}` numbers the copies of a repeating document. The driver schedule (xlsx) is not
+# an ACORD form: its columns are fixed in fleetuw.documents.schedule.
+documents:
+  - { form: "125", edition: "2016/03", file: acord125.pdf }
+  - { form: "127", edition: "2015/12", file: acord127.pdf, group: drivers }
+  - { form: "163", edition: "2012/06", file: "acord163_p{page}.pdf", group: drivers, repeat: true, min_pages: 0 }
+  - { form: "129", edition: "2009/11", file: "acord129_p{page}.pdf", group: vehicles, repeat: true }
+
+# Every package must carry these (a map unit test checks each is mapped somewhere).
+# `[]` marks a field of every list item.
+required_paths:
+  - policy.effective_date
+  - policy.expiration_date
+  - producer.name
+  - insured.legal_name
+  - insured.fein
+  - insured.usdot_number
+  - insured.mailing_address.line1
+  - insured.mailing_address.city
+  - insured.mailing_address.state
+  - insured.mailing_address.postal_code
+  - operations.radius_band
+  - operations.interstate
+  - declared_vehicle_count
+  - declared_driver_count
+  - vehicles[].vin
+  - vehicles[].model_year
+  - vehicles[].make
+  - vehicles[].gvwr_lb
+  - vehicles[].garaging_state
+  - drivers[].driver_id
+  - drivers[].first_name
+  - drivers[].last_name
+  - drivers[].date_of_birth
+  - drivers[].license.number
+  - drivers[].license.state
+  - drivers[].license.cdl_class

@@ -1,0 +1,147 @@
+# Fleet Underwriting intake — local stack.
+#
+# Profiles:  infra · observability · app · tools
+#   make up  ==  docker compose --profile infra --profile observability --profile app up -d --wait
+# Flow: a manifest.json PUT in MinIO `submissions-inbox` → webhook → api runs intake →
+#   `artifacts/extraction/{sid}/{run_id}.json`. OTel logs and traces → collector → MinIO `telemetry`.
+# Secrets come from .env (copy .env.example). Host ports bind to 127.0.0.1 only.
+name: fleetuw
+
+x-python-build: &python-build
+  context: .
+  dockerfile: docker/python.Dockerfile
+
+x-app-env: &app-env
+  ENV: ${FLEETUW_ENV:-local}
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+  MINIO_ENDPOINT: minio:9000
+  MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:?set in .env}
+  MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:?set in .env}
+  MINIO_WEBHOOK_TOKEN: ${MINIO_WEBHOOK_TOKEN:?set in .env}
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
+  # Adapter profile (config/adapters.yaml) and Claude on Microsoft Foundry (ADR-009).
+  ADAPTERS_PROFILE: ${ADAPTERS_PROFILE:-local}
+  LLM_BACKEND: ${LLM_BACKEND:-foundry}
+  ANTHROPIC_FOUNDRY_API_KEY: ${ANTHROPIC_FOUNDRY_API_KEY:-}
+  ANTHROPIC_FOUNDRY_RESOURCE: ${ANTHROPIC_FOUNDRY_RESOURCE:-}
+  ANTHROPIC_FOUNDRY_HAIKU_RESOURCE: ${ANTHROPIC_FOUNDRY_HAIKU_RESOURCE:-}
+  ANTHROPIC_FOUNDRY_HAIKU_API_KEY: ${ANTHROPIC_FOUNDRY_HAIKU_API_KEY:-}
+  ANTHROPIC_FOUNDRY_SONNET_RESOURCE: ${ANTHROPIC_FOUNDRY_SONNET_RESOURCE:-}
+  ANTHROPIC_FOUNDRY_SONNET_API_KEY: ${ANTHROPIC_FOUNDRY_SONNET_API_KEY:-}
+  ANTHROPIC_FOUNDRY_OPUS_RESOURCE: ${ANTHROPIC_FOUNDRY_OPUS_RESOURCE:-}
+  ANTHROPIC_FOUNDRY_OPUS_API_KEY: ${ANTHROPIC_FOUNDRY_OPUS_API_KEY:-}
+  ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+  MAX_EVAL_USD: ${MAX_EVAL_USD:-5}
+
+x-after-buckets: &after-buckets
+  minio:
+    condition: service_healthy
+  minio-init:
+    condition: service_completed_successfully
+
+x-tool: &tool
+  profiles: [tools]
+  build:
+    <<: *python-build
+    target: tools
+  image: fleetuw/tools:${FLEETUW_TAG:-local}
+  restart: "no"
+  environment: *app-env
+
+services:
+  # ── infra ──────────────────────────────────────────────────────────────────────────────────
+  minio:
+    profiles: [infra]
+    # Upstream MinIO stopped publishing images; Chainguard build pinned by digest (ADR-004).
+    image: cgr.dev/chainguard/minio:latest-dev@sha256:8eab66bc22c945ec72d421773d6d382ed03637fe1f66f604bc3e7d0119fdcec0
+    restart: unless-stopped
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?set in .env}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?set in .env}
+      # Inbox notifications → API webhook. The persistent queue keeps events while the API is down.
+      MINIO_NOTIFY_WEBHOOK_ENABLE_PRIMARY: "on"
+      MINIO_NOTIFY_WEBHOOK_ENDPOINT_PRIMARY: http://api:8000/events/minio
+      MINIO_NOTIFY_WEBHOOK_AUTH_TOKEN_PRIMARY: ${MINIO_WEBHOOK_TOKEN:?set in .env}
+      MINIO_NOTIFY_WEBHOOK_QUEUE_DIR_PRIMARY: /data/.notify-queue
+      MINIO_NOTIFY_WEBHOOK_QUEUE_LIMIT_PRIMARY: "10000"
+    volumes:
+      - minio-data:/data
+    ports:
+      - "127.0.0.1:${MINIO_HOST_PORT:-9000}:9000"
+      - "127.0.0.1:${MINIO_CONSOLE_HOST_PORT:-9001}:9001"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9000/minio/health/live"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  minio-init:
+    profiles: [infra, tools]
+    image: cgr.dev/chainguard/minio-client:latest-dev@sha256:967a85d9c0a5e884e71b1d96e56b7448a73b45c9a39c23646de607e0890c4361
+    restart: "no"
+    depends_on:
+      minio:
+        condition: service_healthy
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?set in .env}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?set in .env}
+    volumes:
+      - ./infra/minio/init.sh:/init/init.sh:ro
+    entrypoint: ["/bin/sh", "/init/init.sh"]
+
+  # ── observability: OTLP in → MinIO `telemetry` (no trace viewer) ─────────────────────────────
+  otel-collector:
+    profiles: [observability]
+    # Contrib distribution: it ships the awss3 exporter. Distroless (no shell): no in-container
+    # healthcheck; its health endpoint is :13133.
+    image: otel/opentelemetry-collector-contrib:0.166.0
+    restart: unless-stopped
+    command: ["--config=/etc/otelcol/config.yaml"]
+    environment:
+      # The awss3 exporter reads the standard AWS credential variables.
+      AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:?set in .env}
+      AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:?set in .env}
+    volumes:
+      - ./infra/otel-collector.yaml:/etc/otelcol/config.yaml:ro
+    depends_on: *after-buckets
+    ports:
+      - "127.0.0.1:${OTLP_GRPC_HOST_PORT:-4317}:4317"
+      - "127.0.0.1:${OTLP_HTTP_HOST_PORT:-4318}:4318"
+      - "127.0.0.1:${OTEL_HEALTH_HOST_PORT:-13133}:13133"
+
+  # ── app ────────────────────────────────────────────────────────────────────────────────────
+  api:
+    profiles: [app]
+    build:
+      <<: *python-build
+      target: api
+    image: fleetuw/api:${FLEETUW_TAG:-local}
+    restart: unless-stopped
+    environment:
+      <<: *app-env
+      OTEL_SERVICE_NAME: api
+    depends_on: *after-buckets
+    ports: ["127.0.0.1:${API_HOST_PORT:-8100}:8000"]
+
+  # ── tools (one-shot jobs) ──────────────────────────────────────────────────────────────────
+  # Licensed blanks → ./.cache/acord (the only copy; never in MinIO or images, ADR-006).
+  fetch-acord:
+    <<: *tool
+    command: ["fleetuw", "fetch-acord"]
+    volumes:
+      - ./.cache/acord:/app/.cache/acord
+
+  # Renders a generated package from the cached blanks into submissions-inbox:
+  #   docker compose run --rm inbox-drop fleetuw inbox drop SUB-2026-0002   (make inbox-drop)
+  inbox-drop:
+    <<: *tool
+    command: ["fleetuw", "inbox", "drop", "--help"]
+    volumes:
+      - ./.cache/acord:/app/.cache/acord:ro
+    depends_on:
+      minio-init:
+        condition: service_completed_successfully
+
+volumes:
+  minio-data:

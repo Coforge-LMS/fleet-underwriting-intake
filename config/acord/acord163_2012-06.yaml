@@ -1,0 +1,26 @@
+# ACORD 163 Commercial Auto Driver Information Schedule (2012/06) ↔ SubmissionExtract.
+# Drivers that do not fit the 13 rows of ACORD 127, 24 per page.
+form: "163"
+edition: "2012/06"
+map_version: 1
+entries:
+  - { field: Form_CompletionDate_A, context: completion_date, format: date }
+  - { field: Producer_FullName_A, path: producer.name }
+  - { field: Insurer_FullName_A, context: carrier_name }
+  - { field: Insurer_NAICCode_A, context: carrier_naic }
+  - { field: NamedInsured_FullName_A, path: insured.legal_name, required: true }
+  - { field: Policy_EffectiveDate_A, path: policy.effective_date, format: date }
+groups:
+  - name: drivers
+    path: drivers
+    rows: [A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q, R, S, T, U, V, W, X]
+    key: "Driver_ProducerIdentifier_{row}"
+    entries:
+      - { field: "Driver_ProducerIdentifier_{row}", path: driver_id, format: driver_id, required: true }
+      - { field: "Driver_GivenName_{row}", path: first_name, required: true }
+      - { field: "Driver_Surname_{row}", path: last_name, required: true }
+      - { field: "Driver_BirthDate_{row}", path: date_of_birth, format: date, required: true }
+      - { field: "Driver_ExperienceYearCount_{row}", path: years_commercial_experience, format: int }
+      - { field: "Driver_LicenseNumberIdentifier_{row}", path: license.number, required: true }
+      - { field: "Driver_LicensedStateOrProvinceCode_{row}", path: license.state, required: true }
+      - { field: "Driver_HiredDate_{row}", path: hire_date, format: date }

@@ -1,0 +1,32 @@
+# ACORD 129 Vehicle Schedule (2009/11) ↔ SubmissionExtract. Five vehicles per page; large
+# fleets get one PDF per page (acord129_p1.pdf …), each row keyed by its vehicle number.
+form: "129"
+edition: "2009/11"
+map_version: 1
+entries:
+  - { field: Form_CompletionDate_A, context: completion_date, format: date }
+  - { field: Producer_FullName_A, path: producer.name }
+  - { field: Insurer_FullName_A, context: carrier_name }
+  - { field: Insurer_NAICCode_A, context: carrier_naic }
+  - { field: NamedInsured_FullName_A, path: insured.legal_name, required: true }
+  - { field: Policy_EffectiveDate_A, path: policy.effective_date, format: date }
+groups:
+  - name: vehicles
+    path: vehicles
+    rows: [A, B, C, D, E]
+    key: "Vehicle_ProducerIdentifier_{row}"
+    entries:
+      - { field: "Vehicle_ModelYear_{row}", path: model_year, format: int, required: true }
+      - { field: "Vehicle_ManufacturersName_{row}", path: make, required: true }
+      - { field: "Vehicle_ModelName_{row}", path: model }
+      - { field: "Vehicle_BodyCode_{row}", path: body_type }
+      - { field: "Vehicle_VINIdentifier_{row}", path: vin, required: true }
+      - { field: "Vehicle_VehicleType_CommercialIndicator_{row}", value: true }
+      - { field: "Vehicle_PhysicalAddress_StateOrProvinceCode_{row}", path: garaging_state, required: true }
+      - { field: "Vehicle_PhysicalAddress_PostalCode_{row}", path: garaging_postal_code }
+      - { field: "Vehicle_GrossVehicleWeight_{row}", path: gvwr_lb, format: int, required: true }
+      - { field: "Vehicle_RadiusOfUse_{row}", context: max_radius_miles, format: int }
+      - { field: "Vehicle_CostNewAmount_{row}", path: cost_new, format: money }
+      - { field: "Vehicle_Coverage_AgreedOrStatedAmount_{row}", path: stated_amount, format: money }
+      - { field: "Vehicle_Use_CommercialIndicator_{row}", value: true }
+      - { field: "Vehicle_Coverage_LiabilityIndicator_{row}", value: true }

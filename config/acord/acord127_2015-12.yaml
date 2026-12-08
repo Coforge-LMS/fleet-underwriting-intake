@@ -1,0 +1,41 @@
+# ACORD 127 Business Auto Section (2015/12) ↔ SubmissionExtract.
+# The 2015/12 edition has no USDOT, radius or commodity fields: brokers write them in the
+# remarks box, so they map as labelled segments ("USDOT: 3141592; MC: MC612345; …").
+# Vehicles go on ACORD 129 (the schedule box below is checked), drivers 1-13 go here.
+form: "127"
+edition: "2015/12"
+map_version: 1
+entries:
+  - { field: Form_CompletionDate_A, context: completion_date, format: date }
+  - { field: Producer_FullName_A, path: producer.name }
+  - { field: Insurer_FullName_A, context: carrier_name }
+  - { field: Insurer_NAICCode_A, context: carrier_naic }
+  - { field: NamedInsured_FullName_A, path: insured.legal_name, required: true }
+  - { field: Policy_EffectiveDate_A, path: policy.effective_date, format: date }
+  - { field: CommercialVehicleLineOfBusiness_Attachment_CommercialAutoDriverInformationScheduleIndicator_A, context: driver_schedule_attached, format: checkbox }
+  - { field: CommercialVehicleLineOfBusiness_Attachment_VehicleScheduleIndicator_A, context: vehicle_schedule_attached, format: checkbox }
+  - { field: CommercialVehicleLineOfBusiness_OperationInvolveTransportingHazardousMaterialsExplanation_A, label: Hazmat classes, path: operations.hazmat_classes, format: int_csv }
+  # Remarks: labelled segments
+  - { field: CommercialVehicleLineOfBusiness_RemarkText_A, label: USDOT, path: insured.usdot_number, required: true }
+  - { field: CommercialVehicleLineOfBusiness_RemarkText_A, label: MC, path: insured.mc_number }
+  - { field: CommercialVehicleLineOfBusiness_RemarkText_A, label: Radius band, path: operations.radius_band, required: true }
+  - { field: CommercialVehicleLineOfBusiness_RemarkText_A, label: Max radius (mi), path: operations.max_radius_miles, format: int }
+  - { field: CommercialVehicleLineOfBusiness_RemarkText_A, label: Interstate, path: operations.interstate, format: yes_no, required: true }
+  - { field: CommercialVehicleLineOfBusiness_RemarkText_A, label: Operating states, path: operations.operating_states, format: csv }
+  - { field: CommercialVehicleLineOfBusiness_RemarkText_A, label: Commodities, path: operations.commodities, format: csv }
+  - { field: CommercialVehicleLineOfBusiness_RemarkText_A, label: Vehicles, path: declared_vehicle_count, format: int, required: true }
+  - { field: CommercialVehicleLineOfBusiness_RemarkText_A, label: Drivers, path: declared_driver_count, format: int, required: true }
+groups:
+  - name: drivers
+    path: drivers
+    rows: [A, B, C, D, E, F, G, H, I, J, K, L, M]
+    key: "Driver_ProducerIdentifier_{row}"
+    entries:
+      - { field: "Driver_ProducerIdentifier_{row}", path: driver_id, format: driver_id, required: true }
+      - { field: "Driver_GivenName_{row}", path: first_name, required: true }
+      - { field: "Driver_Surname_{row}", path: last_name, required: true }
+      - { field: "Driver_BirthDate_{row}", path: date_of_birth, format: date, required: true }
+      - { field: "Driver_ExperienceYearCount_{row}", path: years_commercial_experience, format: int }
+      - { field: "Driver_LicenseNumberIdentifier_{row}", path: license.number, required: true }
+      - { field: "Driver_LicensedStateOrProvinceCode_{row}", path: license.state, required: true }
+      - { field: "Driver_HiredDate_{row}", path: hire_date, format: date }

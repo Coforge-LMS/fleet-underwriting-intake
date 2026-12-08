@@ -1,0 +1,28 @@
+# Real heavy-truck VIN patterns (WMI + VDS, model-year and plant codes). Each was decoded
+# against live NHTSA vPIC on 2026-12-01 (ErrorCode 0, make/model below). The generator adds
+# a synthetic serial and computes the check digit, so every VIN decodes like a real unit.
+# body_type and gvwr_lb are the values a broker would put on ACORD 129.
+patterns:
+  - { prefix: 3AKJHHDR, year: L, plant: S, model_year: 2020, make: FREIGHTLINER, model: Cascadia, body_type: TRACTOR, gvwr_lb: 52000, cost_new: 158000 }
+  - { prefix: 3AKJHHDR, year: N, plant: S, model_year: 2022, make: FREIGHTLINER, model: Cascadia, body_type: TRACTOR, gvwr_lb: 52000, cost_new: 171000 }
+  - { prefix: 1FUJHHDR, year: R, plant: L, model_year: 2024, make: FREIGHTLINER, model: Cascadia, body_type: TRACTOR, gvwr_lb: 52000, cost_new: 184000 }
+  - { prefix: 3AKJGLDR, year: H, plant: S, model_year: 2017, make: FREIGHTLINER, model: Cascadia, body_type: TRACTOR, gvwr_lb: 50000, cost_new: 139000 }
+  - { prefix: 1FUJGLDR, year: C, plant: L, model_year: 2012, make: FREIGHTLINER, model: Cascadia, body_type: TRACTOR, gvwr_lb: 50000, cost_new: 121000 }
+  - { prefix: 1XKYD49X, year: L, plant: J, model_year: 2020, make: KENWORTH, model: T680, body_type: TRACTOR, gvwr_lb: 52000, cost_new: 166000 }
+  - { prefix: 1XKYDP9X, year: R, plant: J, model_year: 2024, make: KENWORTH, model: T680, body_type: TRACTOR, gvwr_lb: 52000, cost_new: 192000 }
+  - { prefix: 1XKZD49X, year: N, plant: J, model_year: 2022, make: KENWORTH, model: T880, body_type: DUMP, gvwr_lb: 66000, cost_new: 205000 }
+  - { prefix: 1XPBDP9X, year: K, plant: D, model_year: 2019, make: PETERBILT, model: "579", body_type: TRACTOR, gvwr_lb: 52000, cost_new: 152000 }
+  - { prefix: 1XPBD49X, year: N, plant: D, model_year: 2022, make: PETERBILT, model: "579", body_type: TRACTOR, gvwr_lb: 52000, cost_new: 178000 }
+  - { prefix: 3HSDZAPR, year: N, plant: N, model_year: 2022, make: INTERNATIONAL, model: LT625, body_type: TRACTOR, gvwr_lb: 52000, cost_new: 168000 }
+  - { prefix: 3HSDZAPR, year: R, plant: N, model_year: 2024, make: INTERNATIONAL, model: LT62F, body_type: TRACTOR, gvwr_lb: 52000, cost_new: 181000 }
+  - { prefix: 4V4NC9EH, year: M, plant: N, model_year: 2021, make: VOLVO TRUCK, model: VNL, body_type: TRACTOR, gvwr_lb: 52000, cost_new: 162000 }
+  - { prefix: 4V4NC9EH, year: P, plant: N, model_year: 2023, make: VOLVO TRUCK, model: VNL, body_type: TRACTOR, gvwr_lb: 52000, cost_new: 179000 }
+  - { prefix: 1M1AN4GY, year: N, plant: M, model_year: 2022, make: MACK, model: Anthem, body_type: TRACTOR, gvwr_lb: 52000, cost_new: 170000 }
+  - { prefix: 1M2GR4GC, year: M, plant: M, model_year: 2021, make: MACK, model: Granite, body_type: DUMP, gvwr_lb: 66000, cost_new: 198000 }
+  - { prefix: 3ALACWFC, year: M, plant: D, model_year: 2021, make: FREIGHTLINER, model: M2, body_type: BOX_TRUCK, gvwr_lb: 25999, cost_new: 98000 }
+  - { prefix: 1FVACWFB, year: L, plant: H, model_year: 2020, make: FREIGHTLINER, model: M2, body_type: BOX_TRUCK, gvwr_lb: 33000, cost_new: 104000 }
+  - { prefix: 1HTEUMMM, year: K, plant: H, model_year: 2019, make: INTERNATIONAL, model: MV607, body_type: BOX_TRUCK, gvwr_lb: 25999, cost_new: 91000 }
+  - { prefix: 1HTMMMML, year: J, plant: H, model_year: 2018, make: INTERNATIONAL, model: MA025, body_type: STRAIGHT_TRUCK, gvwr_lb: 25999, cost_new: 86000 }
+  - { prefix: 2NKHHM6X, year: K, plant: M, model_year: 2019, make: KENWORTH, model: T3 Series, body_type: BOX_TRUCK, gvwr_lb: 25999, cost_new: 94000 }
+  - { prefix: 1FDNF7DC, year: K, plant: D, model_year: 2019, make: FORD, model: F-750, body_type: STRAIGHT_TRUCK, gvwr_lb: 25999, cost_new: 82000 }
+  - { prefix: 1FDUF5HT, year: N, plant: E, model_year: 2022, make: FORD, model: F-550, body_type: FLATBED, gvwr_lb: 19500, cost_new: 72000 }

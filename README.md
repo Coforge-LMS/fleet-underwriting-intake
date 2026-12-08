@@ -1,1 +1,56 @@
-# fleet-underwriting-intake
+# Fleet Underwriting: Intake Agent
+
+The intake agent for commercial fleet auto submissions. A broker package lands in MinIO. Intake
+identifies each ACORD form, extracts it the cheapest way that works (AcroForm fields, then text
+plus Claude, then the PDF itself plus Claude), and writes a `SubmissionExtract` and a report back
+to MinIO. Everything runs in Docker Compose.
+
+```
+submissions-inbox/{SID}/manifest.json ──PUT──▶ MinIO webhook ──▶ API POST /events/minio
+                                                                  │ (202, runs in background)
+                                                                  ▼
+                                                               intake ──▶ artifacts/extraction/{SID}/{run_id}.json
+                                                                  │                              {run_id}.report.json
+                                                     OTLP logs + traces
+                                                                  ▼
+                                                     OTel collector ──awss3──▶ telemetry/otel/…
+```
+
+## Quick start
+
+You need Docker (with Compose v2), make and internet access.
+
+```bash
+make demo                            # .env, MinIO + collector + API, ACORD blanks
+make inbox-drop SID=SUB-2026-0001    # render a package into the inbox: intake runs
+```
+
+`SUB-2026-0001` is fillable, so intake needs no Claude. Flattened and scanned packages
+(`SUB-2026-0002`, `SUB-2026-0008`, …) call live Claude: put your Foundry keys in `.env` first
+([runbook](docs/runbook.md#foundry-credentials)).
+
+The extract and its report appear under `artifacts/extraction/SUB-2026-0001/` in the MinIO console
+(<http://localhost:9001>). Logs and traces appear under `telemetry/otel/` within a few seconds.
+The API is at <http://localhost:8100/docs>. Details are in the [runbook](docs/runbook.md).
+
+ACORD forms are licensed and kept only in `.cache/acord/`, never in MinIO or images ([ADR-006](docs/adr/ADR-006-acord-licensing-storage.md)).
+`make demo` downloads them from the URLs in `config/acord/sources.yaml` and checks each file. If
+that site is down, copy `.cache/acord/` from a machine that has it.
+
+## Development
+
+Also needs [uv](https://docs.astral.sh/uv/) and python3.
+
+```bash
+make install
+make test
+make help
+```
+
+| To change | Edit |
+|---|---|
+| The agent | `src/fleetuw/agents/intake.py` |
+| What intake tells Claude | `config/prompts/*.md`, then `make extraction-eval` ([runbook](docs/runbook.md#evaluate)) |
+| Which model each step uses | `config/models.yaml` |
+| Which adapter backs a port | `config/adapters.yaml` |
+| ACORD editions and field maps | `config/acord/` |

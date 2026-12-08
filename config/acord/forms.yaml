@@ -1,0 +1,39 @@
+# ACORD form registry: one row per supported form edition. Loaded into ref.acord_forms by
+# `fleetuw migrate`. Values were read from the blanks listed in sources.yaml (2026-12-01):
+# page and AcroForm field counts, the Form_EditionIdentifier_A value, and repeating-row
+# capacity per page (vehicles = VIN rows, drivers = driver rows).
+#
+# A new edition = a row here + contracts/acord/<slug>_fields.json + config/acord/<slug>.yaml.
+forms:
+  - form: "125"
+    edition: "2016/03"
+    title: Commercial Insurance Application
+    edition_identifier: ACORD 0125 2016-03r2 Acroform
+    page_count: 4
+    field_count: 548
+    rows_per_page: {}
+    blank_sha256: c34203d3582ee251cb0abc9519c6ad93cde2fdd640b096832a86d745b84aa514
+  - form: "127"
+    edition: "2015/12"
+    title: Business Auto Section
+    edition_identifier: ACORD 0127 2015-12r2 Acroform
+    page_count: 4
+    field_count: 634
+    rows_per_page: { drivers: 13, vehicles: 4 }
+    blank_sha256: db6e9d5a9b00eeec6b3f1cbd8558e950292f3adb86b7ffae6ea5b9a2a0d3309c
+  - form: "129"
+    edition: "2009/11"
+    title: Vehicle Schedule
+    edition_identifier: ACORD 0129 2009-11 Acroform
+    page_count: 1
+    field_count: 334
+    rows_per_page: { vehicles: 5 }
+    blank_sha256: f73d40f7fcb2f07f61b6d69b27ecdfa6ecc4b8c0e3c93034db776f5bf60feff1
+  - form: "163"
+    edition: "2012/06"
+    title: Commercial Auto Driver Information Schedule
+    edition_identifier: ACORD 0163 2012-06 Acroform
+    page_count: 1
+    field_count: 489
+    rows_per_page: { drivers: 24 }
+    blank_sha256: 3b10094899ec45a691fbcd795c572772c6bd736c7370c7dec1d50b2e95f83157

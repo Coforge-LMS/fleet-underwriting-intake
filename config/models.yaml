@@ -1,0 +1,28 @@
+# Model tiers per task (ADR-005, amended by ADR-009 for Microsoft Foundry).
+# Agents ask for a tier, never a model id, so swapping models is a config change.
+#   model:      Anthropic model id (the pricing.yaml key)
+#   deployment: name the provider routes on; on Foundry the deployment name (default: model)
+#   effort:     output_config.effort (adaptive thinking stays on; Sonnet/Haiku 5.5 default
+#               to high/medium, so it is always set explicitly here)
+# Our Foundry resource deploys Sonnet 5.5 and Haiku 5.5 only (no Opus).
+tiers:
+  # Form/edition identification when the AcroForm signature and printed footer both fail.
+  classify:
+    model: claude-haiku-5-5
+    effort: low
+    max_tokens: 1024
+  # Flattened ACORD: text layer → structured output.
+  extract_text:
+    model: claude-sonnet-5-5
+    effort: medium
+    max_tokens: 16000
+  # Scanned ACORD: PDF document block (vision) → structured output.
+  extract_vision:
+    model: claude-sonnet-5-5
+    effort: medium
+    max_tokens: 16000
+
+# Provenance confidence recorded for fields read by each LLM path (AcroForm is 1.0).
+confidence:
+  text_llm: 0.9
+  vision_llm: 0.8

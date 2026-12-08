@@ -1,0 +1,18 @@
+# Keep build contexts small and free of secrets and licensed ACORD PDFs (ADR-006).
+.cache
+**/reference-forms
+**/golden-set
+*.pdf
+.env
+.env.*
+.venv
+**/__pycache__
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache
+tests
+docs
+infra
+htmlcov
+coverage.xml
+audit

@@ -1,0 +1,16 @@
+# ACD code → our rating severity and points. Loaded into ref.acd_codes by `fleetuw migrate`.
+#
+# Severity and points are Acme's *rating classification* (illustrative), not AAMVA's.
+# Descriptions are short paraphrases. This is a deliberately small subset: before production,
+# confirm every code against the licensed AAMVA ACD manual. Codes not listed here are
+# classified by rule in fleetuw.domain.violations: the A-series (alcohol and drugs) is MAJOR,
+# anything else is UNKNOWN (the rules refer it instead of treating it as clean).
+#
+# Synthetic MVRs (Phase 2) must only use codes listed here, plus deliberate unknowns.
+source: illustrative subset (verify against the AAMVA ACD manual)
+codes:
+  - { code: A20, description: "Driving under the influence of alcohol or drugs", severity: MAJOR, points: 6 }
+  - { code: A21, description: "Driving under the influence of alcohol", severity: MAJOR, points: 6 }
+  - { code: A22, description: "Driving under the influence of drugs", severity: MAJOR, points: 6 }
+  - { code: S92, description: "Speeding", severity: MINOR, points: 2 }
+  - { code: B76, description: "Vehicle registration violation", severity: NON_MOVING, points: 0 }

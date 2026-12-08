@@ -1,0 +1,43 @@
+# OTel Collector: OTLP in → MinIO `telemetry` bucket (logs and traces as OTLP JSON files).
+# Objects land at telemetry/otel/year=…/month=…/day=…/hour=…/minute=…/{logs,traces}_*.json.
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 256
+  batch: {}
+
+exporters:
+  # Credentials: AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY (the MinIO root user, from compose).
+  awss3:
+    s3uploader:
+      region: us-east-1
+      endpoint: http://minio:9000
+      s3_bucket: telemetry
+      s3_prefix: otel
+      s3_force_path_style: true
+      disable_ssl: true
+    marshaler: otlp_json
+
+service:
+  extensions: [health_check]
+  pipelines:
+    logs:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [awss3]
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [awss3]

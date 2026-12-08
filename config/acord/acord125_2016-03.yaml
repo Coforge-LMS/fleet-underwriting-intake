@@ -1,0 +1,36 @@
+# ACORD 125 Commercial Insurance Application (2016/03) ↔ SubmissionExtract.
+# Field names come from contracts/acord/acord125_2016-03_fields.json (the committed inventory).
+# `path` round-trips; `value` and `context` are fill-only (constants and caller-supplied).
+form: "125"
+edition: "2016/03"
+map_version: 1
+entries:
+  - { field: Form_CompletionDate_A, context: completion_date, format: date }
+  # Agency (producer)
+  - { field: Producer_FullName_A, path: producer.name, required: true }
+  - { field: Producer_ContactPerson_FullName_A, path: producer.contact_name }
+  - { field: Producer_ContactPerson_PhoneNumber_A, path: producer.phone }
+  - { field: Producer_ContactPerson_EmailAddress_A, path: producer.email }
+  - { field: Insurer_ProducerIdentifier_A, path: producer.code }
+  # Carrier and policy
+  - { field: Insurer_FullName_A, context: carrier_name }
+  - { field: Insurer_NAICCode_A, context: carrier_naic }
+  - { field: Policy_Status_QuoteIndicator_A, value: true }
+  - { field: Policy_LineOfBusiness_BusinessAutoIndicator_A, value: true }
+  - { field: Policy_SectionAttached_VehicleScheduleIndicator_A, context: vehicle_schedule_attached, format: checkbox }
+  - { field: Policy_SectionAttached_DriverInformationScheduleIndicator_A, context: driver_schedule_attached, format: checkbox }
+  - { field: CommercialPolicy_Attachment_LossSummaryIndicator_A, value: true }
+  - { field: Policy_EffectiveDate_A, path: policy.effective_date, format: date, required: true }
+  - { field: Policy_ExpirationDate_A, path: policy.expiration_date, format: date, required: true }
+  # Named insured
+  - { field: NamedInsured_FullName_A, path: insured.legal_name, required: true }
+  - { field: NamedInsured_MailingAddress_LineOne_A, path: insured.mailing_address.line1, required: true }
+  - { field: NamedInsured_MailingAddress_LineTwo_A, path: insured.mailing_address.line2 }
+  - { field: NamedInsured_MailingAddress_CityName_A, path: insured.mailing_address.city, required: true }
+  - { field: NamedInsured_MailingAddress_StateOrProvinceCode_A, path: insured.mailing_address.state, required: true }
+  - { field: NamedInsured_MailingAddress_PostalCode_A, path: insured.mailing_address.postal_code, required: true }
+  - { field: NamedInsured_NAICSCode_A, path: insured.naics }
+  - { field: NamedInsured_TaxIdentifier_A, path: insured.fein, required: true }
+  - { field: NamedInsured_LegalEntity_LimitedLiabilityCorporationIndicator_A, value: true }
+  - { field: NamedInsured_BusinessStartDate_A, context: business_start_date, format: date }
+  - { field: CommercialPolicy_OperationsDescription_A, context: operations_description }

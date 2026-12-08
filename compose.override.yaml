@@ -1,0 +1,11 @@
+# Dev overrides, merged automatically by `docker compose` (`-f compose.yaml` skips them).
+# Source and config (prompts included) are mounted read-only, the source first on PYTHONPATH;
+# the API hot-reloads source.
+services:
+  api:
+    volumes:
+      - ./src:/app/src:ro
+      - ./config:/app/config:ro
+    environment:
+      PYTHONPATH: /app/src
+    command: ["uvicorn", "fleetuw.api.app:app", "--host", "0.0.0.0", "--port", "8000", "--reload", "--reload-dir", "/app/src"]

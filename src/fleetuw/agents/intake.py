@@ -1,0 +1,243 @@
+"""Intake: a broker package in the inbox → a validated ``SubmissionExtract`` + DQ flags.
+
+1. Read ``manifest.json``; every file is read through its manifest sha256 (tamper-evident).
+2. Each PDF: identify the ACORD form and edition, then extract (AcroForm → text → vision).
+   PDFs that are not ACORD forms (loss runs) are listed in the report and skipped.
+3. The driver schedule (xlsx) fills in what the 127/163 do not carry.
+4. Assemble, run the DQ checks, write ``artifacts/extraction/{sid}/{run_id}.json`` (the
+   extract) and ``….report.json`` (per-document detail) *before* returning. The cost of
+   every LLM call is in the report, billed even when the extract is unusable.
+
+A plain async class: the API's inbox webhook runs it in the background (``fleetuw.api.inbox``).
+"""
+
+import asyncio
+import logging
+from typing import Final
+
+from opentelemetry.trace import Span
+from pydantic import BaseModel, ConfigDict, Field
+
+from fleetuw.config.infra import ARTIFACTS_BUCKET
+from fleetuw.config.settings import Settings
+from fleetuw.contracts.activities import IntakeInput, IntakeResult
+from fleetuw.contracts.cost import CostEntry, CostSummary
+from fleetuw.contracts.errors import PermanentStageError
+from fleetuw.contracts.idempotency import idempotency_key
+from fleetuw.contracts.manifest import FileKind, ManifestFile, SubmissionManifest
+from fleetuw.contracts.refs import ObjectRef
+from fleetuw.documents.assemble import SourceDocument, assemble
+from fleetuw.documents.package import AcordMaps
+from fleetuw.documents.schedule import read_schedule
+from fleetuw.documents.validate import dq_checks
+from fleetuw.domain.acord import AcordFormRegistry
+from fleetuw.domain.decision import DqFlag
+from fleetuw.domain.extract import ExtractionPath
+from fleetuw.observability.tracing import span
+from fleetuw.ports.documents import (
+    DocumentExtraction,
+    DocumentExtractor,
+    FormIdentification,
+    FormIdentifier,
+)
+from fleetuw.ports.storage import ObjectStore, get_model, put_model
+
+log = logging.getLogger(__name__)
+
+CONCURRENCY: Final = 4
+
+
+class IntakeFailedError(PermanentStageError):
+    """No usable extract (e.g. no insured name anywhere). Not retryable: a human must look."""
+
+
+class DocumentReport(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    name: str
+    identification: FormIdentification
+    path: ExtractionPath | None = None
+    fields: int = 0
+    errors: list[str] = Field(default_factory=list)
+    cost: CostSummary = Field(default_factory=CostSummary)
+
+
+class IntakeReport(BaseModel):
+    """Per-document detail behind an ``IntakeResult`` (written to the report)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    submission_id: str
+    run_id: str
+    documents: list[DocumentReport]
+    other_documents: list[str] = Field(description="PDFs that are not ACORD forms")
+    dq_flags: list[DqFlag]
+    dq_details: dict[DqFlag, list[str]]
+    conflicts: list[str]
+    missing_items: dict[str, list[int]]
+    rejected: list[str]
+    dropped_rows: list[str]
+    cost: CostSummary
+
+
+class IntakeAgent:
+    def __init__(
+        self,
+        *,
+        object_store: ObjectStore,
+        form_identifier: FormIdentifier,
+        document_extractor: DocumentExtractor,
+        registry: AcordFormRegistry,
+        maps: AcordMaps,
+        concurrency: int = CONCURRENCY,
+    ) -> None:
+        self._store = object_store
+        self._identifier = form_identifier
+        self._extractor = document_extractor
+        self._registry = registry
+        self._maps = maps
+        self._gate = asyncio.Semaphore(concurrency)
+
+    def _ref(self, manifest_ref: ObjectRef, f: ManifestFile) -> ObjectRef:
+        prefix = manifest_ref.key.rsplit("/", 1)[0] + "/" if "/" in manifest_ref.key else ""
+        return ObjectRef(
+            bucket=manifest_ref.bucket,
+            key=prefix + f.name,
+            sha256=f.sha256,
+            size=f.size,
+            content_type=f.content_type,
+        )
+
+    async def _document(
+        self, inp: IntakeInput, ref: ObjectRef, name: str
+    ) -> tuple[DocumentReport, DocumentExtraction | None, list[CostEntry]]:
+        async with self._gate:
+            with span("extraction.document", **{"extraction.document": name}) as s:
+                return await self._extract_document(inp, ref, name, s)
+
+    async def _extract_document(
+        self, inp: IntakeInput, ref: ObjectRef, name: str, s: Span
+    ) -> tuple[DocumentReport, DocumentExtraction | None, list[CostEntry]]:
+        pdf = await self._store.get_bytes(ref)
+        ident = await self._identifier.identify(
+            pdf,
+            filename=name,
+            idempotency_key=idempotency_key(inp.submission_id, inp.stage, f"{name}.identify"),
+        )
+        spent = list(ident.cost_entries)
+        s.set_attributes(
+            {"extraction.variant": str(ident.variant), "acord.identified": ident.acord}
+        )
+        if ident.edition is None:
+            report = DocumentReport(name=name, identification=ident, cost=CostSummary.of(spent))
+            return report, None, spent
+        spec = self._registry.get(ident.edition.form, ident.edition.edition)
+        s.set_attributes({"acord.form": spec.form, "acord.edition": spec.edition})
+        got = await self._extractor.extract(
+            pdf,
+            form=spec,
+            variant=ident.variant,
+            idempotency_key=idempotency_key(inp.submission_id, inp.stage, f"{name}.extract"),
+        )
+        spent += got.cost_entries
+        s.set_attributes(
+            {
+                "extraction.path": str(got.path),
+                "extraction.fields": len(got.values),
+                "extraction.errors": len(got.errors),
+            }
+        )
+        report = DocumentReport(
+            name=name,
+            identification=ident,
+            path=got.path,
+            fields=len(got.values),
+            errors=got.errors,
+            cost=CostSummary.of(spent),
+        )
+        return report, got, spent
+
+    async def run(self, inp: IntakeInput) -> IntakeResult:
+        manifest = await get_model(self._store, inp.manifest_ref, SubmissionManifest)
+        if manifest.submission_id != inp.submission_id:
+            raise IntakeFailedError(
+                f"manifest is for {manifest.submission_id}, not {inp.submission_id}"
+            )
+        pdfs = [f for f in manifest.files if f.kind is FileKind.PDF]
+        sheets = [f for f in manifest.files if f.kind is FileKind.SPREADSHEET]
+        results = await asyncio.gather(
+            *(self._document(inp, self._ref(inp.manifest_ref, f), f.name) for f in pdfs)
+        )
+        spent = [e for _, _, entries in results for e in entries]
+        sources = [
+            SourceDocument(r.name, self._ref(inp.manifest_ref, f).key, got)
+            for (r, got, _), f in zip(results, pdfs, strict=True)
+            if got is not None
+        ]
+        schedule = schedule_key = None
+        if sheets:
+            ref = self._ref(inp.manifest_ref, sheets[0])
+            schedule = read_schedule(await self._store.get_bytes(ref))
+            schedule_key = ref.key
+        assembly = assemble(sources, schedule=schedule, schedule_key=schedule_key)
+
+        reports = [r for r, _, _ in results]
+        acord = [r for r in reports if r.identification.acord]
+        forms = {(r.identification.edition.form, r.identification.edition.edition)
+                 for r in acord if r.identification.edition}  # fmt: skip
+        dq = dq_checks(
+            assembly.extract,
+            [self._maps.map_for(f, e) for f, e in sorted(forms)],
+            unknown_documents=[r.name for r in acord if r.identification.edition is None],
+            failed_documents=[r.name for r in acord if r.path and r.fields == 0],
+            dropped_rows=assembly.dropped_rows,
+        )
+        cost = CostSummary.of(spent)
+        report = IntakeReport(
+            submission_id=inp.submission_id,
+            run_id=inp.run_id,
+            documents=acord,
+            other_documents=[r.name for r in reports if not r.identification.acord],
+            dq_flags=dq.flags,
+            dq_details=dq.details,
+            conflicts=assembly.conflicts,
+            missing_items=assembly.missing_items,
+            rejected=assembly.rejected,
+            dropped_rows=assembly.dropped_rows,
+            cost=cost,
+        )
+        base = f"extraction/{inp.submission_id}/{inp.run_id}"
+        await put_model(self._store, ARTIFACTS_BUCKET, f"{base}.report.json", report)
+        extract = assembly.extract
+        if extract is None:
+            raise IntakeFailedError(
+                f"{inp.submission_id}: no usable extract ({'; '.join(assembly.errors)}); "
+                f"see {ARTIFACTS_BUCKET}/{base}.report.json"
+            )
+        extract_ref = await put_model(self._store, ARTIFACTS_BUCKET, f"{base}.json", extract)
+        log.info("intake %s: %d documents, flags=%s, $%s", inp.submission_id, len(acord),
+                 [f.value for f in dq.flags], cost.total_usd)  # fmt: skip
+        return IntakeResult(
+            extract_ref=extract_ref,
+            path_per_doc={r.name: r.path for r in acord if r.path is not None},
+            dq_flags=dq.flags,
+            vehicle_count=len(extract.vehicles),
+            driver_count=len(extract.drivers),
+            cost=cost,
+        )
+
+
+def build(
+    settings: Settings,
+    object_store: ObjectStore,
+    form_identifier: FormIdentifier,
+    document_extractor: DocumentExtractor,
+) -> IntakeAgent:
+    registry = AcordFormRegistry.from_yaml(settings.config_dir / "acord" / "forms.yaml")
+    return IntakeAgent(
+        object_store=object_store,
+        form_identifier=form_identifier,
+        document_extractor=document_extractor,
+        registry=registry,
+        maps=AcordMaps.load(settings.config_dir / "acord", registry),
+    )

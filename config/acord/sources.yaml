@@ -1,0 +1,28 @@
+# Where `make fetch-acord` (Phase 2) downloads the blank ACORD forms (ADR-006).
+#
+# ACORD forms are copyrighted. These URLs were supplied by the licensee (the project owner)
+# on 2026-12-01; the PDFs themselves never enter images or source control. The fetcher
+# verifies sha256 before storing a blank in `.cache/acord` (path = registry object_key).
+#
+# Note: the source page labels form 125 "Applicant Information Commercial General Liability
+# Section", but the PDF is the ACORD 125 Commercial Insurance Application (2016/03): verified
+# from its Form_EditionIdentifier_A field and printed footer.
+source_page: https://mykraftlake.btisinc.com/Acord-Forms
+forms:
+  - form: "125"
+    edition: "2016/03"
+    url: "https://mykraftlake.btisinc.com/Portals/0/Users/011/11/11/125%20Application-Applicant%20Information%20Commercial%20General%20Liability%20Section.pdf"
+    sha256: c34203d3582ee251cb0abc9519c6ad93cde2fdd640b096832a86d745b84aa514
+  - form: "127"
+    edition: "2015/12"
+    url: "https://mykraftlake.btisinc.com/Portals/0/Users/011/11/11/127%20Business%20Auto%20Section%202015-12.pdf"
+    sha256: db6e9d5a9b00eeec6b3f1cbd8558e950292f3adb86b7ffae6ea5b9a2a0d3309c
+  - form: "129"
+    edition: "2009/11"
+    url: "https://mykraftlake.btisinc.com/Portals/0/Users/011/11/11/129%20Vehicle%20Schedule.pdf"
+    sha256: f73d40f7fcb2f07f61b6d69b27ecdfa6ecc4b8c0e3c93034db776f5bf60feff1
+  # Driver overflow: ACORD 127 holds 13 drivers; larger fleets attach ACORD 163 pages.
+  - form: "163"
+    edition: "2012/06"
+    url: "https://mykraftlake.btisinc.com/Portals/0/Users/011/11/11/163%20Commercial%20Auto%20Driver%20Information%20Schedule.pdf"
+    sha256: 3b10094899ec45a691fbcd795c572772c6bd736c7370c7dec1d50b2e95f83157
