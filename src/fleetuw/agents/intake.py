@@ -39,6 +39,7 @@ from fleetuw.ports.documents import (
     DocumentExtractor,
     FormIdentification,
     FormIdentifier,
+    PdfVariant,
 )
 from fleetuw.ports.storage import ObjectStore, get_model, put_model
 
@@ -113,17 +114,38 @@ class IntakeAgent:
     ) -> tuple[DocumentReport, DocumentExtraction | None, list[CostEntry]]:
         async with self._gate:
             with span("extraction.document", **{"extraction.document": name}) as s:
-                return await self._extract_document(inp, ref, name, s)
+                pdf = await self._store.get_bytes(ref)  # a changed file fails the whole run
+                return await self._extract_document(inp, pdf, name, s)
+
+    @staticmethod
+    def _failed(
+        inp: IntakeInput, name: str, ident: FormIdentification, spent: list[CostEntry], e: Exception
+    ) -> tuple[DocumentReport, None, list[CostEntry]]:
+        """One document failed; the others still make the extract and the report."""
+        log.warning("intake %s: %s failed: %s: %s", inp.submission_id, name, type(e).__name__, e)
+        error = f"{type(e).__name__}: {e}"
+        report = DocumentReport(
+            name=name, identification=ident, errors=[error], cost=CostSummary.of(spent)
+        )
+        return report, None, spent
 
     async def _extract_document(
-        self, inp: IntakeInput, ref: ObjectRef, name: str, s: Span
+        self, inp: IntakeInput, pdf: bytes, name: str, s: Span
     ) -> tuple[DocumentReport, DocumentExtraction | None, list[CostEntry]]:
-        pdf = await self._store.get_bytes(ref)
-        ident = await self._identifier.identify(
-            pdf,
-            filename=name,
-            idempotency_key=idempotency_key(inp.submission_id, inp.stage, f"{name}.identify"),
-        )
+        # RuntimeError: a PDF PyMuPDF cannot open, or an LLM call that is unavailable
+        # (LlmUnavailableError) or misconfigured (LlmRequestError).
+        try:
+            ident = await self._identifier.identify(
+                pdf,
+                filename=name,
+                idempotency_key=idempotency_key(inp.submission_id, inp.stage, f"{name}.identify"),
+            )
+        except RuntimeError as e:
+            # Variant and page count are unknown here; the error says why.
+            unknown = FormIdentification(
+                edition=None, variant=PdfVariant.SCANNED, method=None, page_count=1, confidence=0
+            )
+            return self._failed(inp, name, unknown, [], e)
         spent = list(ident.cost_entries)
         s.set_attributes(
             {"extraction.variant": str(ident.variant), "acord.identified": ident.acord}
@@ -133,12 +155,15 @@ class IntakeAgent:
             return report, None, spent
         spec = self._registry.get(ident.edition.form, ident.edition.edition)
         s.set_attributes({"acord.form": spec.form, "acord.edition": spec.edition})
-        got = await self._extractor.extract(
-            pdf,
-            form=spec,
-            variant=ident.variant,
-            idempotency_key=idempotency_key(inp.submission_id, inp.stage, f"{name}.extract"),
-        )
+        try:
+            got = await self._extractor.extract(
+                pdf,
+                form=spec,
+                variant=ident.variant,
+                idempotency_key=idempotency_key(inp.submission_id, inp.stage, f"{name}.extract"),
+            )
+        except RuntimeError as e:
+            return self._failed(inp, name, ident, spent, e)
         spent += got.cost_entries
         s.set_attributes(
             {
@@ -188,8 +213,10 @@ class IntakeAgent:
         dq = dq_checks(
             assembly.extract,
             [self._maps.map_for(f, e) for f, e in sorted(forms)],
-            unknown_documents=[r.name for r in acord if r.identification.edition is None],
-            failed_documents=[r.name for r in acord if r.path and r.fields == 0],
+            unknown_documents=[
+                r.name for r in acord if r.identification.edition is None and not r.errors
+            ],
+            failed_documents=[r.name for r in acord if r.fields == 0 and (r.path or r.errors)],
             dropped_rows=assembly.dropped_rows,
         )
         cost = CostSummary.of(spent)

@@ -183,6 +183,20 @@ def test_read_values_reports_bad_values() -> None:
     assert len(r.errors) == 2
 
 
+def test_rows_without_or_with_a_repeated_item_number_are_reported() -> None:
+    no_number = read_values(_map(), {"Veh_VIN_A": "1XKYD49X0LJ123456"})
+    assert no_number.items["vehicles"] == {}
+    assert no_number.errors == ["Veh_No_A: row A has values but no item number"]
+
+    repeated = read_values(
+        _map(),
+        {"Veh_No_A": "1", "Veh_VIN_A": "1XKYD49X0LJ123456",
+         "Veh_No_B": "1", "Veh_VIN_B": "3AKJHHDR5NSAA0001"},
+    )  # fmt: skip
+    assert repeated.items["vehicles"] == {0: {"vin": "1XKYD49X0LJ123456"}}  # first row wins
+    assert repeated.errors == ["Veh_No_B: item number 1 repeats; row B skipped"]
+
+
 def test_merge_first_value_wins_and_reports_conflicts() -> None:
     a = ReadResult(
         data={"insured": {"legal_name": "A"}},
