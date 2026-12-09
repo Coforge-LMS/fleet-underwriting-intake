@@ -374,13 +374,19 @@ def read_values(fmap: FieldMap, fields: Mapping[str, FieldValue]) -> ReadResult:
     for g in fmap.groups:
         slots = result.items.setdefault(g.path, {})
         for row in g.rows:
-            key = fields.get(g.key.replace(ROW, row))
+            key_field = g.key.replace(ROW, row)
+            key = fields.get(key_field)
             if key is None or isinstance(key, bool):
+                if any(fields.get(e.at(row)) not in (None, False) for e in g.entries):
+                    result.errors.append(f"{key_field}: row {row} has values but no item number")
                 continue
             try:
                 index = int(key) - 1
             except ValueError:
-                result.errors.append(f"{g.key.replace(ROW, row)}: item number {key!r}")
+                result.errors.append(f"{key_field}: item number {key!r}")
+                continue
+            if index in slots:
+                result.errors.append(f"{key_field}: item number {key} repeats; row {row} skipped")
                 continue
             item = slots.setdefault(index, {})
             _read_entries(g.entries, fields, item, f"{g.path}[{index}].", result, row)

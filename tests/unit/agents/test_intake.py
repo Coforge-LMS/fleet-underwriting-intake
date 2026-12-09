@@ -3,6 +3,7 @@
 from typing import Any
 
 import pytest
+from pydantic import BaseModel
 
 from fleetuw.adapters.documents.extractors import VariantDispatchExtractor
 from fleetuw.adapters.documents.form_identifier import AcordFormIdentifier
@@ -16,12 +17,13 @@ from fleetuw.documents.package import AcordMaps
 from fleetuw.domain.decision import DqFlag
 from fleetuw.domain.extract import ExtractionPath, SubmissionExtract
 from fleetuw.observability.testing import install
+from fleetuw.ports.llm import LlmRequest, LlmUnavailableError
 from fleetuw.ports.storage import ObjectIntegrityError, get_model
 from fleetuw.seed.build import AcordRenderer, inbox_package
 from fleetuw.seed.generate import World
 from tests.support.acord import registry
 from tests.support.factories import make_settings
-from tests.support.fake_llm import ScriptedLLM, acord_answers, scripted_reader
+from tests.support.fake_llm import ScriptedLLM, acord_answers, item_of, scripted_reader
 from tests.support.paths import CONFIG
 from tests.support.personas import AS_OF
 
@@ -167,6 +169,31 @@ async def test_no_usable_extract_raises_after_writing_the_billed_report(
     assert (await rig.report(COASTAL)).cost.entries > 0
     manifest = await get_model(rig.store, ref, SubmissionManifest)
     assert manifest.submission_id == COASTAL
+
+
+async def test_an_unavailable_llm_fails_one_document_not_the_run(
+    world: World, maps: AcordMaps, fake_renderer: AcordRenderer, llm_answers: dict[Any, Any]
+) -> None:
+    reader = scripted_reader(llm_answers)
+    perfect = reader.answer
+
+    def answer(req: LlmRequest, out: type[BaseModel]) -> BaseModel | None:
+        if item_of(req).startswith("acord163"):
+            raise LlmUnavailableError("LLM returned 429: rate limited")
+        return perfect(req, out)
+
+    reader.answer = answer
+    rig = Rig(reader, maps)
+    ref = await rig.drop(_package(world, fake_renderer, SUMMIT), SUMMIT)
+    result = await rig.agent.run(rig.input(SUMMIT, ref))
+
+    assert DqFlag.DQ_LOW_CONFIDENCE in result.dq_flags
+    assert DqFlag.DQ_UNKNOWN_FORM_EDITION not in result.dq_flags
+    failed = [d for d in (await rig.report(SUMMIT)).documents if d.errors]
+    assert [d.name for d in failed] == ["acord163_p1.pdf"]
+    assert failed[0].identification.edition is not None  # identified, then extraction failed
+    assert failed[0].errors == ["LlmUnavailableError: LLM returned 429: rate limited"]
+    assert result.cost.entries > 0  # the other documents are still billed
 
 
 async def test_each_document_is_an_extraction_span_without_values(
