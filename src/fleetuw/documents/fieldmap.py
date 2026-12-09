@@ -53,6 +53,11 @@ class MapError(ValueError):
     pass
 
 
+def driver_number(raw: object) -> int:
+    """7, "7", " 7 " and "D07" (the extract's driver id) are all driver 7."""
+    return int(str(raw).strip().lstrip("Dd"))
+
+
 def encode(fmt: ValueFormat, value: Any) -> FieldValue | None:
     """JSON-mode value → form value; ``None`` leaves the field empty."""
     if value is None:
@@ -72,7 +77,7 @@ def encode(fmt: ValueFormat, value: Any) -> FieldValue | None:
             items = [str(v) for v in value]
             return _LIST_SEP.join(items) if items else None
         case ValueFormat.DRIVER_ID:
-            return str(int(str(value).lstrip("Dd")))
+            return str(driver_number(value))
         case ValueFormat.CHECKBOX:
             return bool(value)
 
@@ -103,7 +108,7 @@ def decode(fmt: ValueFormat, raw: FieldValue) -> Any:
             case ValueFormat.INT_CSV:
                 return [int(p) for p in raw.split(",") if p.strip()]
             case ValueFormat.DRIVER_ID:
-                return f"D{int(raw):02d}"
+                return f"D{driver_number(raw):02d}"
     except (ValueError, InvalidOperation) as e:
         raise MapError(f"cannot read {raw!r} as {fmt}: {e}") from e
     raise MapError(f"unsupported format {fmt}")  # pragma: no cover

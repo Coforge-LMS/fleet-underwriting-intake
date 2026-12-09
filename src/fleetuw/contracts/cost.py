@@ -77,17 +77,3 @@ class CostSummary(BaseModel):
             cache_creation_input_tokens=cache_write,
             entries=n,
         )
-
-    def __add__(self, other: "CostSummary") -> "CostSummary":
-        return CostSummary(
-            total_usd=self.total_usd + other.total_usd,
-            llm_usd=self.llm_usd + other.llm_usd,
-            vendor_usd=self.vendor_usd + other.vendor_usd,
-            input_tokens=self.input_tokens + other.input_tokens,
-            output_tokens=self.output_tokens + other.output_tokens,
-            cache_read_input_tokens=self.cache_read_input_tokens + other.cache_read_input_tokens,
-            cache_creation_input_tokens=(
-                self.cache_creation_input_tokens + other.cache_creation_input_tokens
-            ),
-            entries=self.entries + other.entries,
-        )

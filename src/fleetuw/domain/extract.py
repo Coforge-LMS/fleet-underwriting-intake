@@ -9,7 +9,6 @@ Provenance is keyed by the dotted path that ``flatten()`` produces, e.g.
 (E2E-10) compares two ``flatten()`` outputs.
 """
 
-from collections import Counter
 from datetime import date
 from enum import StrEnum
 from typing import Any, Final, Literal, Self
@@ -82,20 +81,6 @@ class SubmissionExtract(DomainModel):
         out: dict[str, Any] = {}
         _flatten_into(out, "", data)
         return out
-
-    def provenance_for(self, path: str) -> FieldProvenance | None:
-        return self.provenance.get(path)
-
-    def provenance_summary(self) -> dict[ExtractionPath, int]:
-        return dict(Counter(p.path for p in self.provenance.values()))
-
-    @property
-    def power_unit_count(self) -> int:
-        return sum(1 for v in self.vehicles if v.is_power_unit)
-
-    @property
-    def vin_set(self) -> set[str]:
-        return {v.vin for v in self.vehicles}
 
 
 def _flatten_into(out: dict[str, Any], prefix: str, value: Any) -> None:

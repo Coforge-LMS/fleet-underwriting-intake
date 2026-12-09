@@ -40,23 +40,13 @@ class ObjectStore(Protocol):
         """Ref of the current object at ``bucket/key``, or ``None``."""
         ...
 
-    async def presigned_get_url(self, ref: ObjectRef, *, expires_s: int = 900) -> str: ...
-
     async def put_if_changed(
         self, bucket: str, key: str, data: bytes, *, content_type: str
     ) -> tuple[ObjectRef, bool]:
         """Put unless the stored sha256 already matches; returns (ref, written)."""
         ...
 
-    async def read(self, bucket: str, key: str) -> bytes:
-        """Unverified read of the current object (``ObjectNotFoundError`` when absent)."""
-        ...
-
     async def list_keys(self, bucket: str, prefix: str = "") -> list[str]: ...
-
-    async def delete(self, bucket: str, key: str) -> None:
-        """Delete the object; deleting a missing one is not an error."""
-        ...
 
 
 async def put_model(store: ObjectStore, bucket: str, key: str, model: BaseModel) -> ObjectRef:

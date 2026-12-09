@@ -1,5 +1,5 @@
-# ACORD form registry: one row per supported form edition. Loaded into ref.acord_forms by
-# `fleetuw migrate`. Values were read from the blanks listed in sources.yaml (2026-12-01):
+# ACORD form registry: one row per supported form edition (AcordFormRegistry.from_yaml).
+# Values were read from the blanks listed in sources.yaml (2026-12-01):
 # page and AcroForm field counts, the Form_EditionIdentifier_A value, and repeating-row
 # capacity per page (vehicles = VIN rows, drivers = driver rows).
 #

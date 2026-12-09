@@ -6,6 +6,7 @@ import pytest
 from pydantic import BaseModel
 
 from fleetuw.adapters.documents.form_identifier import AcordFormIdentifier, IdentifiedForm
+from fleetuw.documents import acroform
 from fleetuw.documents.identify import detect_variant, header_footer_png
 from fleetuw.domain.acord import FormEdition
 from fleetuw.ports import FormIdentifier
@@ -43,7 +44,7 @@ def _variant(renderer: AcordRenderer, world: World, v: PdfVariant) -> dict[str, 
 @pytest.mark.parametrize("variant", list(PdfVariant))
 def test_variant_detection(fake_renderer: AcordRenderer, world: World, variant: PdfVariant) -> None:
     for pdf in _variant(fake_renderer, world, variant).values():
-        assert detect_variant(pdf) is variant
+        assert detect_variant(acroform.facts(pdf)) is variant
 
 
 @pytest.mark.slow

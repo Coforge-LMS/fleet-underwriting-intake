@@ -1,6 +1,6 @@
 """LLMProvider decorators: PII redaction, cost metering, and a spend cap.
 
-Order in ``config/adapters.yaml`` (inner → outer): adapter → PiiRedactingLLM → MeteredLLM.
+Order in ``fleetuw.config.wiring`` (inner → outer): adapter → PiiRedactingLLM → MeteredLLM.
 ``BudgetLLM`` is not bound there: the live extraction eval wraps the metered stack in it.
 """
 

@@ -6,6 +6,7 @@ import zipfile
 from datetime import datetime
 
 import pytest
+from openpyxl import Workbook
 
 from fleetuw.documents.package import AcordMaps, PackageFile, plan_package, read_acroform_package
 from fleetuw.documents.schedule import HEADERS, read_schedule, write_schedule
@@ -73,14 +74,15 @@ def test_round_trip_records_provenance(
     sub = world.by_id("SUB-2026-0001")
     read = read_acroform_package(_files(fake_renderer, sub), maps)
     assert read.extract is not None
-    vin = read.extract.provenance_for("vehicles[0].vin")
-    cdl = read.extract.provenance_for("drivers[0].license.cdl_class")
+    vin = read.extract.provenance.get("vehicles[0].vin")
+    cdl = read.extract.provenance.get("drivers[0].license.cdl_class")
     assert vin is not None
     assert vin.path is ExtractionPath.ACROFORM
     assert vin.document.form == "129"
     assert cdl is not None
     assert cdl.path is ExtractionPath.XLSX
-    assert set(read.extract.provenance_summary()) == {ExtractionPath.ACROFORM, ExtractionPath.XLSX}
+    paths = {p.path for p in read.extract.provenance.values()}
+    assert paths == {ExtractionPath.ACROFORM, ExtractionPath.XLSX}
 
 
 @pytest.mark.slow
@@ -106,6 +108,23 @@ def test_driver_schedule_round_trip(world: World) -> None:
     assert r.items["drivers"][0]["license"]["cdl_class"] == drivers[0]["license"]["cdl_class"]
     assert r.provenance["drivers[0].first_name"].startswith("Drivers!")
     assert "Driver #" in HEADERS
+
+
+def test_driver_numbers_may_carry_the_d_prefix() -> None:
+    wb = Workbook()
+    ws = wb.active
+    assert ws is not None
+    ws.title = "Drivers"
+    ws.append(list(HEADERS))
+    ws.append(["D02", "Ana", "Ruiz"])
+    ws.append([" 3 ", "Bo", "Li"])
+    ws.append(["D00", "No", "One"])
+    buf = io.BytesIO()
+    wb.save(buf)
+    r = read_schedule(buf.getvalue())
+    assert r.items["drivers"][1]["first_name"] == "Ana"
+    assert r.items["drivers"][2]["first_name"] == "Bo"
+    assert r.errors == ["row 4: driver number 'D00'"]
 
 
 @pytest.mark.acord

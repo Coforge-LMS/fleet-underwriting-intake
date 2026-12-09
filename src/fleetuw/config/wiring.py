@@ -1,0 +1,53 @@
+"""Composition root: the adapter behind each port, for ``ADAPTERS_PROFILE``.
+
+- ``test``: an in-memory store and no LLM, so nothing can reach Claude (non-fillable PDFs
+  come back as failed extractions). Tests pass their own ``store`` / ``llm``.
+- ``local`` (compose, the extraction eval): MinIO, and live Claude (Microsoft Foundry by
+  default, ADR-009) behind PII redaction, metering and tracing.
+"""
+
+from dataclasses import dataclass
+
+from fleetuw.adapters.documents.extractors import VariantDispatchExtractor
+from fleetuw.adapters.documents.form_identifier import AcordFormIdentifier
+from fleetuw.adapters.llm.anthropic import ClaudeLLM
+from fleetuw.adapters.llm.decorators import MeteredLLM, PiiRedactingLLM
+from fleetuw.adapters.memory import InMemoryObjectStore
+from fleetuw.adapters.storage.s3_minio import MinioObjectStore
+from fleetuw.config.settings import Settings
+from fleetuw.domain.acord import AcordFormRegistry
+from fleetuw.observability.tracing import TracedLLM
+from fleetuw.ports import DocumentExtractor, FormIdentifier, LLMProvider, ObjectStore
+
+
+def object_store(settings: Settings) -> ObjectStore:
+    if settings.adapters_profile == "test":
+        return InMemoryObjectStore()
+    return MinioObjectStore(settings=settings)
+
+
+def llm_provider(settings: Settings) -> LLMProvider | None:
+    """``None`` in the ``test`` profile. Tracing is outermost, so its spans see the cost."""
+    if settings.adapters_profile == "test":
+        return None
+    return TracedLLM(MeteredLLM(PiiRedactingLLM(ClaudeLLM(settings)), settings))
+
+
+@dataclass(frozen=True)
+class Adapters:
+    object_store: ObjectStore
+    form_identifier: FormIdentifier
+    document_extractor: DocumentExtractor
+
+
+def build(
+    settings: Settings, *, store: ObjectStore | None = None, llm: LLMProvider | None = None
+) -> Adapters:
+    """Every port's adapter; ``store`` / ``llm`` replace the profile's (tests, the eval)."""
+    llm = llm or llm_provider(settings)
+    registry = AcordFormRegistry.from_yaml(settings.config_dir / "acord" / "forms.yaml")
+    return Adapters(
+        object_store=store or object_store(settings),
+        form_identifier=AcordFormIdentifier(settings, llm_provider=llm, registry=registry),
+        document_extractor=VariantDispatchExtractor(settings, llm_provider=llm, registry=registry),
+    )

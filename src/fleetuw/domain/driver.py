@@ -1,35 +1,20 @@
-"""Drivers (ACORD 127/163), licences and CDL rules.
+"""Drivers (ACORD 127/163) and their licences.
 
-References: 49 CFR 383.91 (CDL classes), 383.93 (endorsements), 391.11 (minimum age 21 for
-interstate commerce; intrastate is set by states, typically 18).
+References: 49 CFR 383.91 (CDL classes), 383.93 (endorsements).
 """
 
 from datetime import date
 from enum import StrEnum
-from typing import Final
 
 from pydantic import Field, field_validator
 
 from fleetuw.domain.common import DomainModel, UsState
-from fleetuw.domain.vehicle import CDL_GVWR_THRESHOLD_LB
-
-TOWED_UNIT_THRESHOLD_LB: Final = 10_000
-INTERSTATE_MIN_AGE: Final = 21
-INTRASTATE_MIN_AGE: Final = 18
 
 
 class CdlClass(StrEnum):
     A = "A"
     B = "B"
     C = "C"
-
-
-# Each class also authorises the classes after it.
-_CDL_COVERAGE: Final[dict[CdlClass, frozenset[CdlClass]]] = {
-    CdlClass.A: frozenset({CdlClass.A, CdlClass.B, CdlClass.C}),
-    CdlClass.B: frozenset({CdlClass.B, CdlClass.C}),
-    CdlClass.C: frozenset({CdlClass.C}),
-}
 
 
 class Endorsement(StrEnum):
@@ -39,9 +24,6 @@ class Endorsement(StrEnum):
     SCHOOL_BUS = "S"
     DOUBLES_TRIPLES = "T"
     TANKER_HAZMAT = "X"
-
-
-HAZMAT_ENDORSEMENTS: Final = frozenset({Endorsement.HAZMAT, Endorsement.TANKER_HAZMAT})
 
 
 class LicenseStatus(StrEnum):
@@ -104,77 +86,3 @@ def age_on(born: date, as_of: date) -> int:
     """Whole years between ``born`` and ``as_of`` (a 29 Feb birthday ages on 1 Mar)."""
     before_birthday = (as_of.month, as_of.day) < (born.month, born.day)
     return as_of.year - born.year - int(before_birthday)
-
-
-def minimum_age(*, interstate: bool) -> int:
-    return INTERSTATE_MIN_AGE if interstate else INTRASTATE_MIN_AGE
-
-
-def required_cdl_class(
-    gvwr_lb: int,
-    *,
-    gcwr_lb: int | None = None,
-    towed_gvwr_lb: int | None = None,
-    hazmat_placarded: bool = False,
-    passengers: int = 0,
-) -> CdlClass | None:
-    """Lowest CDL class needed to operate a vehicle or combination, or ``None`` if none."""
-    if (
-        gcwr_lb is not None
-        and towed_gvwr_lb is not None
-        and gcwr_lb >= CDL_GVWR_THRESHOLD_LB
-        and towed_gvwr_lb > TOWED_UNIT_THRESHOLD_LB
-    ):
-        return CdlClass.A
-    if gvwr_lb >= CDL_GVWR_THRESHOLD_LB:
-        return CdlClass.B
-    if hazmat_placarded or passengers >= 16:
-        return CdlClass.C
-    return None
-
-
-def cdl_covers(held: CdlClass | None, needed: CdlClass | None) -> bool:
-    if needed is None:
-        return True
-    return held is not None and needed in _CDL_COVERAGE[held]
-
-
-def driver_issues(
-    driver: Driver,
-    *,
-    gvwr_lb: int,
-    interstate: bool,
-    as_of: date,
-    gcwr_lb: int | None = None,
-    towed_gvwr_lb: int | None = None,
-    hazmat_placarded: bool = False,
-) -> list[str]:
-    """Hard eligibility problems for a driver assigned to the given vehicle/operation.
-
-    Codes: ``under_min_age``, ``license_not_valid``, ``cdl_required``,
-    ``cdl_class_insufficient``, ``hazmat_endorsement_missing``. Underwriting appetite
-    (experience, violations, points) is decided by the rules, not here.
-    """
-    issues: list[str] = []
-    if driver.date_of_birth is not None and driver.age_on(as_of) < minimum_age(
-        interstate=interstate
-    ):
-        issues.append("under_min_age")
-
-    lic = driver.license
-    if lic is not None and lic.status is not LicenseStatus.VALID:
-        issues.append("license_not_valid")
-        return issues
-
-    needed = required_cdl_class(
-        gvwr_lb, gcwr_lb=gcwr_lb, towed_gvwr_lb=towed_gvwr_lb, hazmat_placarded=hazmat_placarded
-    )
-    held = lic.cdl_class if lic else None
-    if needed is not None and held is None:
-        issues.append("cdl_required")
-    elif not cdl_covers(held, needed):
-        issues.append("cdl_class_insufficient")
-
-    if hazmat_placarded and not (lic and HAZMAT_ENDORSEMENTS & set(lic.endorsements)):
-        issues.append("hazmat_endorsement_missing")
-    return issues

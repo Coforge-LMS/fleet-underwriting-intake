@@ -10,9 +10,9 @@ if TYPE_CHECKING:
 
 
 def object_store(settings: Settings) -> "ObjectStore":
-    from fleetuw.config.container import Container
+    from fleetuw.config import wiring
 
-    return Container.from_settings(settings).object_store
+    return wiring.object_store(settings)
 
 
 def seed_config(settings: Settings) -> "SeedConfig":

@@ -130,6 +130,7 @@ edit, `docker compose restart api`, then rerun the eval.
 | `intake … failed` with `LlmRequestError: …API_KEY is not set` in the API log | A flattened or scanned package needs live Claude: add the Foundry variables to `.env` (above), `docker compose up -d api`, then clear `submissions-inbox/{SID}/` and drop again |
 | Inbox drop starts nothing | The package bytes are unchanged, so no PUT event fired. Delete `submissions-inbox/{SID}/` in the MinIO console and drop again; check `docker compose logs api` for `POST /events/minio` |
 | `intake {SID}/{run_id} failed` in the API log | The traceback follows in the same log (and in `telemetry/`); the report, if written, is at `artifacts/extraction/{SID}/{run_id}.report.json` |
+| An API restart while intake was running | Nothing to do: at start the API reruns every inbox manifest that has no report yet (`resuming intake {SID}/{run_id}` in the log) |
 | Intake fails with `FileNotFoundError: contracts/acord/…` | A stale image: `make build && make up` |
 | Intake `DQ_UNKNOWN_FORM_EDITION` | The PDF names an ACORD edition not in `config/acord/forms.yaml` (see the report's `documents[].identification`) |
 | Nothing in the `telemetry` bucket | The collector is down or misconfigured: `docker compose logs otel-collector` (a config error exits at start). A config change needs `docker compose restart otel-collector` |

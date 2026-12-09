@@ -73,14 +73,15 @@ class AcordFormIdentifier:
     async def identify(
         self, pdf: bytes, *, filename: str | None = None, idempotency_key: str | None = None
     ) -> FormIdentification:
-        variant = detect_variant(pdf)
-        pages = acroform.page_count(pdf)
-        if variant is PdfVariant.FILLABLE and (spec := from_acroform(pdf, self._registry)):
+        found = await acroform.on_pdf_thread(acroform.facts, pdf)
+        variant = detect_variant(found)
+        pages = len(found.text)
+        if variant is PdfVariant.FILLABLE and (spec := from_acroform(found, self._registry)):
             return self._result(spec, variant, IdentifyMethod.ACROFORM_FIELD, pages)
         if variant is not PdfVariant.SCANNED:
-            if spec := from_printed_text(pdf, self._registry):
+            if spec := from_printed_text(found, self._registry):
                 return self._result(spec, variant, IdentifyMethod.PRINTED_TEXT, pages)
-            if not mentions_acord(pdf):  # a loss run, a letter: not ours to extract
+            if not mentions_acord(found):  # a loss run, a letter: not ours to extract
                 return FormIdentification(
                     edition=None, acord=False, variant=variant,
                     method=IdentifyMethod.PRINTED_TEXT, page_count=pages,
@@ -112,7 +113,7 @@ class AcordFormIdentifier:
                     "data": base64.standard_b64encode(png).decode(),
                 },
             }
-            for png in header_footer_png(pdf)
+            for png in await acroform.on_pdf_thread(header_footer_png, pdf)
         ]
         request = LlmRequest(
             model=tier.model,

@@ -118,5 +118,3 @@ def test_cost_summary_totals_cache_tokens() -> None:
     )
     s = CostSummary.of([e, e])
     assert (s.cache_read_input_tokens, s.cache_creation_input_tokens) == (14, 6)
-    total = s + s
-    assert (total.cache_read_input_tokens, total.cache_creation_input_tokens) == (28, 12)
