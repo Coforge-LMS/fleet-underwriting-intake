@@ -7,7 +7,7 @@ import pytest
 
 from fleetuw.adapters.documents.extractors import VariantDispatchExtractor
 from fleetuw.adapters.documents.form_identifier import AcordFormIdentifier
-from fleetuw.config.container import Container
+from fleetuw.adapters.llm.decorators import BudgetLLM
 from fleetuw.documents.package import AcordMaps
 from fleetuw.evals.extraction import (
     DEFAULT_CASES,
@@ -43,7 +43,7 @@ async def _evaluate(
     world: World,
     maps: AcordMaps,
     renderer: AcordRenderer,
-) -> list[DocResult]:
+) -> tuple[list[DocResult], bool]:
     return await evaluate(
         cases,
         world=world,
@@ -72,7 +72,8 @@ async def test_a_perfect_reader_scores_100_everywhere(
     cases = with_fillable(
         [("SUB-2026-0001", PdfVariant.FLATTENED), ("SUB-2026-0001", PdfVariant.SCANNED)]
     )
-    results = await _evaluate(llm, cases, world, maps, fake_renderer)
+    results, stopped = await _evaluate(llm, cases, world, maps, fake_renderer)
+    assert not stopped
     summary = {s.variant: s for s in summarise(results)}
     assert set(summary) == set(PdfVariant)
     for s in summary.values():
@@ -90,7 +91,7 @@ async def test_one_vin_typo_fails_the_key_field_gate(
     world: World, maps: AcordMaps, fake_renderer: AcordRenderer, answers: dict[Any, Any]
 ) -> None:
     llm = scripted_reader(answers, vin_typo=True)
-    results = await _evaluate(
+    results, _ = await _evaluate(
         llm, [("SUB-2026-0001", PdfVariant.SCANNED)], world, maps, fake_renderer
     )
     (s,) = summarise(results)
@@ -104,10 +105,26 @@ async def test_one_vin_typo_fails_the_key_field_gate(
 
 
 def test_live_stack_is_the_bound_llm_behind_a_spend_cap() -> None:
-    llm = llm_stack(Container.from_settings(SETTINGS), max_usd=Decimal(1))
+    llm = llm_stack(SETTINGS, max_usd=Decimal(1))
     chain = []
     node: object | None = llm
     while node is not None:
         chain.append(type(node).__name__)
         node = getattr(node, "inner", None)
     assert chain == ["BudgetLLM", "TracedLLM", "MeteredLLM", "PiiRedactingLLM", "ClaudeLLM"]
+
+
+async def test_the_spend_cap_keeps_the_documents_already_scored(
+    world: World, maps: AcordMaps, fake_renderer: AcordRenderer, answers: dict[Any, Any]
+) -> None:
+    llm = BudgetLLM(scripted_reader(answers), budget_usd=Decimal("0.000001"))
+    cases = with_fillable([("SUB-2026-0001", PdfVariant.SCANNED)])
+    results, stopped = await _evaluate(llm, cases, world, maps, fake_renderer)
+    assert stopped
+    assert results  # the fillable documents, scored before the first paid call
+    assert {r.variant for r in results} == {PdfVariant.FILLABLE}
+
+
+def test_the_test_profile_has_no_llm_to_evaluate() -> None:
+    with pytest.raises(ValueError, match="binds no LLM"):
+        llm_stack(make_settings(adapters_profile="test"), max_usd=Decimal(1))

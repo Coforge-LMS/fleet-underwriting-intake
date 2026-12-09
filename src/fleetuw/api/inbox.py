@@ -1,9 +1,11 @@
 """The MinIO inbox webhook: one intake run per manifest, in the background.
 
 The run id is the manifest's sha256 prefix, so a repeated notification rewrites the same
-``artifacts/extraction/{sid}/{run_id}.*`` objects instead of making new ones.
+``artifacts/extraction/{sid}/{run_id}.*`` objects instead of making new ones. Runs live in
+this process: at startup, ``resume_unfinished`` restarts any run a restart cut short.
 """
 
+import asyncio
 import hmac
 import logging
 from typing import Annotated, Final
@@ -13,7 +15,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, 
 from opentelemetry import trace
 from pydantic import BaseModel, Field, ValidationError
 
-from fleetuw.agents.intake import IntakeAgent
+from fleetuw.agents.intake import IntakeAgent, artifacts_base
 from fleetuw.api.deps import Deps
 from fleetuw.config import infra
 from fleetuw.contracts.activities import IntakeInput
@@ -77,14 +79,50 @@ async def intake_input(deps: Deps, key: str) -> IntakeInput:
     )
 
 
+# Runs in progress in this process, so a repeated event or a resume never starts a second one.
+_running: set[str] = set()
+
+
 async def run_intake(agent: IntakeAgent, inp: IntakeInput) -> None:
     """Run intake; a failure is logged (so it reaches the telemetry bucket), never raised."""
+    run = f"{inp.submission_id}/{inp.run_id}"
+    if run in _running:
+        log.info("intake %s is already running", run)
+        return
     attrs = {"fleetuw.submission_id": inp.submission_id, "fleetuw.run_id": inp.run_id}
-    with span("intake", **attrs):
+    _running.add(run)
+    try:
+        with span("intake", **attrs):
+            try:
+                await agent.run(inp)
+            except Exception:
+                log.exception("intake %s failed", run)
+    finally:
+        _running.discard(run)
+
+
+async def resume_unfinished(deps: Deps) -> list[asyncio.Task[None]]:
+    """Start intake again for inbox manifests whose run has no report: the process that ran
+    it stopped first, and MinIO, which got its 202, will not send the event again.
+
+    shortcut: lists the whole inbox at every start, and a run that dies before its report
+    (a file missing or changed since its manifest) is retried at every start; move to a
+    run ledger when the inbox holds thousands of packages.
+    """
+    tasks: list[asyncio.Task[None]] = []
+    for key in await deps.store.list_keys(infra.INBOX_BUCKET):
+        if not key.endswith(infra.INBOX_TRIGGER_SUFFIX):
+            continue
         try:
-            await agent.run(inp)
-        except Exception:
-            log.exception("intake %s/%s failed", inp.submission_id, inp.run_id)
+            inp = await intake_input(deps, key)
+        except (ObjectNotFoundError, ValidationError) as exc:
+            log.warning("inbox manifest skipped on resume: %s: %s", key, exc)
+            continue
+        report = f"{artifacts_base(inp.submission_id, inp.run_id)}.report.json"
+        if await deps.store.stat(infra.ARTIFACTS_BUCKET, report) is None:
+            log.info("resuming intake %s/%s", inp.submission_id, inp.run_id)
+            tasks.append(asyncio.create_task(run_intake(deps.intake, inp)))
+    return tasks
 
 
 def inbox_router(deps: Deps) -> APIRouter:

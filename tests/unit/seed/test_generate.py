@@ -8,7 +8,7 @@ from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
 from fleetuw.domain.carrier import BasicCategory, CarrierProfile
-from fleetuw.domain.driver import Endorsement, age_on, minimum_age
+from fleetuw.domain.driver import Endorsement, age_on
 from fleetuw.domain.vin import is_valid_vin
 from fleetuw.seed.generate import (
     World,
@@ -139,7 +139,7 @@ def test_any_seed_yields_a_valid_world(seed_config: SeedConfig, seed: int) -> No
         ops = need(ex.operations, "operations")
         for d in ex.drivers:
             dob = need(d.date_of_birth, "dob")
-            assert age_on(dob, as_of) >= minimum_age(interstate=ops.interstate)
+            assert age_on(dob, as_of) >= (21 if ops.interstate else 18)  # 49 CFR 391.11
             assert d.license is not None
             assert d.license.cdl_class is not None
             assert d.hire_date is not None

@@ -43,7 +43,7 @@ ENV PATH=/opt/venv/bin:$PATH \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1
 WORKDIR /app
-# Runtime config read relative to /app: adapter bindings, models, prompts, seed
+# Runtime config read relative to /app: models, prompts, seed
 # scenarios, and the ACORD field maps that text and vision extraction prompt with.
 COPY config ./config
 COPY contracts ./contracts

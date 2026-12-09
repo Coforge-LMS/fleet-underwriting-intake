@@ -10,8 +10,6 @@ import asyncio
 import hashlib
 import io
 from collections.abc import Mapping
-from datetime import timedelta
-from urllib.parse import urlsplit
 
 from minio import Minio
 from minio.error import S3Error
@@ -33,7 +31,6 @@ class MinioObjectStore:
         access_key: str | None = None,
         secret_key: str | None = None,
         secure: bool | None = None,
-        public_endpoint: str | None = None,
     ) -> None:
         s = settings or Settings()
         self.client = Minio(
@@ -42,19 +39,6 @@ class MinioObjectStore:
             secret_key=secret_key or s.minio_secret_key.get_secret_value(),
             secure=s.minio_secure if secure is None else secure,
         )
-        # Presigned URLs embed (and sign) the host, so they are signed by a client on the
-        # browser-facing URL. A fixed region means signing needs no round trip to that host.
-        public = public_endpoint or s.minio_public_url
-        self.signer = self.client
-        if public:
-            url = urlsplit(public)
-            self.signer = Minio(
-                url.netloc,
-                access_key=access_key or s.minio_access_key,
-                secret_key=secret_key or s.minio_secret_key.get_secret_value(),
-                secure=url.scheme == "https",
-                region="us-east-1",
-            )
 
     # ── port ────────────────────────────────────────────────────────────────────────────
     async def put_bytes(
@@ -77,11 +61,6 @@ class MinioObjectStore:
     async def stat(self, bucket: str, key: str) -> ObjectRef | None:
         return await asyncio.to_thread(self._stat, bucket, key)
 
-    async def presigned_get_url(self, ref: ObjectRef, *, expires_s: int = 900) -> str:
-        return await asyncio.to_thread(
-            self.signer.presigned_get_object, ref.bucket, ref.key, timedelta(seconds=expires_s)
-        )
-
     async def put_if_changed(
         self, bucket: str, key: str, data: bytes, *, content_type: str
     ) -> tuple[ObjectRef, bool]:
@@ -94,22 +73,6 @@ class MinioObjectStore:
             return sorted(str(o.object_name) for o in objs)
 
         return await asyncio.to_thread(run)
-
-    async def delete(self, bucket: str, key: str) -> None:
-        await asyncio.to_thread(self.client.remove_object, bucket, key)
-
-    async def read(self, bucket: str, key: str) -> bytes:
-        """Unverified read of the current object (``ObjectNotFoundError`` when absent)."""
-        return await asyncio.to_thread(self._get, bucket, key)
-
-    # ── beyond the port (admin) ─────────────────────────────────────────────────────────
-    async def ensure_buckets(self, buckets: tuple[str, ...]) -> None:
-        def run() -> None:
-            for b in buckets:
-                if not self.client.bucket_exists(b):
-                    self.client.make_bucket(b)
-
-        await asyncio.to_thread(run)
 
     # ── sync internals ──────────────────────────────────────────────────────────────────
     def _put(

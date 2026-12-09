@@ -98,11 +98,14 @@ class AcroFormExtractor:
     def read(self, pdf: bytes, form: AcordFormSpec) -> ReadResult:
         return read_values(self._forms.map_for(form), acroform.read_fields(pdf))
 
+    def _extract(self, pdf: bytes, form: AcordFormSpec) -> DocumentExtraction:
+        pages = {a.name: a.page for a in acroform.inventory(pdf)}
+        return _extraction(self.read(pdf, form), form, ExtractionPath.ACROFORM, 1.0, pages)
+
     async def extract(
         self, pdf: bytes, *, form: AcordFormSpec, variant: PdfVariant, idempotency_key: str
     ) -> DocumentExtraction:
-        pages = {a.name: a.page for a in acroform.inventory(pdf)}
-        return _extraction(self.read(pdf, form), form, ExtractionPath.ACROFORM, 1.0, pages)
+        return await acroform.on_pdf_thread(self._extract, pdf, form)
 
 
 class LlmMode(StrEnum):
@@ -166,7 +169,9 @@ class LlmFormExtractor:
         request = LlmRequest(
             model=tier.model,
             system=self._system.format(form=form.form, title=form.title, edition=form.edition),
-            messages=[{"role": "user", "content": self._content(pdf)}],
+            messages=[
+                {"role": "user", "content": await acroform.on_pdf_thread(self._content, pdf)}
+            ],
             max_tokens=tier.max_tokens,
             effort=tier.effort,
             idempotency_key=idempotency_key,

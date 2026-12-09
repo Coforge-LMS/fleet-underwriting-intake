@@ -1,1 +1,1 @@
-"""Settings and infrastructure constants. The DI container arrives in Phase 1."""
+"""Settings, infrastructure constants, and the composition root (``wiring``)."""

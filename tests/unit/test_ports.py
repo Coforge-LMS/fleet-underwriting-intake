@@ -5,9 +5,16 @@ from typing import Protocol
 import pytest
 from pydantic import BaseModel, ValidationError
 
-from fleetuw.config.container import PORTS
 from fleetuw.contracts.cost import Usage
+from fleetuw.ports import DocumentExtractor, FormIdentifier, LLMProvider, ObjectStore
 from fleetuw.ports.llm import LlmParsed, LlmRequest
+
+PORTS = {
+    "object_store": ObjectStore,
+    "form_identifier": FormIdentifier,
+    "document_extractor": DocumentExtractor,
+    "llm_provider": LLMProvider,
+}
 
 
 @pytest.mark.parametrize(("name", "port"), sorted(PORTS.items()))

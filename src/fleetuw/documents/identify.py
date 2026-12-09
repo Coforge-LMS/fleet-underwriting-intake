@@ -1,4 +1,4 @@
-"""PDF variant detection and the inputs for form identification (pure, no I/O).
+"""PDF variant detection and the inputs for form identification (on ``acroform.facts``).
 
 - **Variant:** AcroForm fields → ``FILLABLE``; otherwise a text layer → ``FLATTENED``;
   otherwise ``SCANNED`` (image-only pages).
@@ -11,7 +11,7 @@ from typing import Final
 
 import pymupdf
 
-from fleetuw.documents import acroform
+from fleetuw.documents.acroform import PdfFacts
 from fleetuw.domain.acord import AcordFormRegistry, AcordFormSpec, parse_printed_editions
 from fleetuw.ports.documents import PdfVariant
 
@@ -21,22 +21,22 @@ FOOTER_BAND: Final = 0.07  # bottom share of page 1
 CROP_DPI: Final = 150
 
 
-def detect_variant(pdf: bytes) -> PdfVariant:
-    if acroform.field_count(pdf) > 0:
+def detect_variant(pdf: PdfFacts) -> PdfVariant:
+    if pdf.widgets > 0:
         return PdfVariant.FILLABLE
-    if any(t.strip() for t in acroform.page_text(pdf)):
+    if any(t.strip() for t in pdf.text):
         return PdfVariant.FLATTENED
     return PdfVariant.SCANNED
 
 
-def from_acroform(pdf: bytes, registry: AcordFormRegistry) -> AcordFormSpec | None:
-    raw = acroform.read_fields(pdf).get(EDITION_FIELD)
+def from_acroform(pdf: PdfFacts, registry: AcordFormRegistry) -> AcordFormSpec | None:
+    raw = pdf.values.get(EDITION_FIELD)
     return registry.match_identifier(raw) if isinstance(raw, str) else None
 
 
-def from_printed_text(pdf: bytes, registry: AcordFormRegistry) -> AcordFormSpec | None:
+def from_printed_text(pdf: PdfFacts, registry: AcordFormRegistry) -> AcordFormSpec | None:
     """The first registered edition named in a printed ``ACORD nnn (YYYY/MM)`` footer."""
-    for edition in parse_printed_editions("\n".join(acroform.page_text(pdf))):
+    for edition in parse_printed_editions(pdf.joined_text):
         try:
             return registry.get(edition.form, edition.edition)
         except KeyError:
@@ -44,9 +44,9 @@ def from_printed_text(pdf: bytes, registry: AcordFormRegistry) -> AcordFormSpec 
     return None
 
 
-def mentions_acord(pdf: bytes) -> bool:
+def mentions_acord(pdf: PdfFacts) -> bool:
     """Whether the text layer names ACORD anywhere (every ACORD form prints its footer)."""
-    return "ACORD" in "\n".join(acroform.page_text(pdf)).upper()
+    return "ACORD" in pdf.joined_text.upper()
 
 
 def header_footer_png(pdf: bytes, *, dpi: int = CROP_DPI) -> list[bytes]:

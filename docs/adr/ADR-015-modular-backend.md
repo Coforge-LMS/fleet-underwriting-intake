@@ -4,7 +4,7 @@
 
 ## Context
 The backend is ports and adapters: intake depends on the `ObjectStore`, `LLMProvider`,
-`FormIdentifier` and `DocumentExtractor` ports, and `config/adapters.yaml` chooses an adapter
+`FormIdentifier` and `DocumentExtractor` ports, and `fleetuw.config.wiring` chooses an adapter
 for each. That only holds if something enforces it.
 
 ## Decision
@@ -16,14 +16,17 @@ for each. That only holds if something enforces it.
    - `minio` and `anthropic` are imported only by adapters.
    - An exception is an `ignore_imports` line. An ignore that no longer matches an import fails
      the lint, so the list cannot go stale.
-2. **Wiring is by name.** The container binds one adapter (plus decorators) per port from the
-   active `ADAPTERS_PROFILE`. `Container.inject` calls a factory, such as `agents.intake.build`,
-   with the ports and `settings` its parameters name.
+2. **Wiring is plain code.** `fleetuw.config.wiring.build` constructs one adapter (plus
+   decorators) per port for the active `ADAPTERS_PROFILE` (`test` or `local`), and callers pass
+   them to factories such as `agents.intake.build`. It is the one `ignore_imports` exception to
+   "never reach `fleetuw.adapters`".
 
 ## Consequences
-- ✅ Swapping an adapter is a YAML change; tests swap in fakes with `override`.
+- ✅ Swapping an adapter is a one-line change in `wiring.py`; tests pass fakes to `build`.
 - ⚠️ The composition roots (`config`, `cli`, `evals`, `seed`) may import adapters; keep
   business logic out of them.
 
 ## Rejected
-- **A DI framework.** By-name injection covers one agent and four ports.
+- **A DI framework.** Plain constructor calls cover one agent and four ports.
+- **A YAML-configured container** (used until 2026-12-08): about 500 lines of code and tests
+  for 4 ports and 2 profiles.

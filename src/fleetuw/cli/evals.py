@@ -67,22 +67,17 @@ def extraction_eval(
     """Score live Claude extraction on the licensed blanks (`make extraction-eval`)."""
     from decimal import Decimal
 
-    from fleetuw.adapters.llm.decorators import BudgetExceededError
     from fleetuw.evals.extraction import report_markdown, summarise
     from fleetuw.evals.runner import run_extraction_eval
 
     settings = Settings()
     budget = Decimal(str(max_usd)) if max_usd is not None else settings.max_eval_usd
     typer.echo(f"live Claude ({settings.llm_backend}), spend capped at ${budget}")
-    try:
-        run = asyncio.run(
-            run_extraction_eval(
-                settings, _cases(case), blanks=_real_blanks(settings), max_usd=budget
-            )
-        )
-    except BudgetExceededError as e:
-        typer.echo(f"stopped: {e}", err=True)
-        raise typer.Exit(2) from e
+    run = asyncio.run(
+        run_extraction_eval(settings, _cases(case), blanks=_real_blanks(settings), max_usd=budget)
+    )
+    if run.stopped:
+        typer.echo(f"stopped at the ${budget} cap after {len(run.results)} documents", err=True)
     for s in summarise(run.results):
         typer.echo(
             f"{s.variant.value:>9}: {s.accuracy:.2%} over {s.expected} fields "
@@ -92,7 +87,11 @@ def extraction_eval(
     typer.echo(f"spent ${run.spent_usd:.4f} of ${budget}")
     if report is not None:
         notes = [f"Live spend for this run: ${run.spent_usd:.4f}."]
+        if run.stopped:
+            notes.append(f"Stopped at the ${budget} spend cap: not every case was scored.")
         report.write_text(report_markdown(run.results, notes=notes))
         typer.echo(f"wrote {report}")
+    if run.stopped:
+        raise typer.Exit(2)
     if check and not all(s.passed for s in summarise(run.results)):
         raise typer.Exit(1)

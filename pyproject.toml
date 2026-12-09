@@ -159,6 +159,8 @@ source_modules = [
     "fleetuw.api",
 ]
 forbidden_modules = ["fleetuw.adapters"]
+# The composition root picks the adapters; the API builds its routes from it.
+ignore_imports = ["fleetuw.config.wiring -> fleetuw.adapters.**"]
 
 [[tool.importlinter.contracts]]
 name = "infrastructure clients stay in adapters and the composition roots"

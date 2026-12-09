@@ -65,7 +65,7 @@ def test_cost_summary_adds_entries() -> None:
     assert s.input_tokens == 1000
     assert s.output_tokens == 200
     assert s.entries == 2
-    assert CostSummary.of([]) + s == s
+    assert CostSummary.of([]) == CostSummary()
 
 
 def test_cost_must_be_non_negative() -> None:

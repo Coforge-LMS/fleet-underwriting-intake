@@ -8,8 +8,7 @@ from fleetuw.ports.storage import ObjectIntegrityError, ObjectNotFoundError
 
 
 class InMemoryObjectStore:
-    def __init__(self, name: str = "memory") -> None:
-        self.name = name
+    def __init__(self) -> None:
         self._objects: dict[tuple[str, str], tuple[bytes, str]] = {}
 
     async def put_bytes(
@@ -37,9 +36,6 @@ class InMemoryObjectStore:
         found = self._objects.get((bucket, key))
         return None if found is None else self._ref(bucket, key, *found)
 
-    async def presigned_get_url(self, ref: ObjectRef, *, expires_s: int = 900) -> str:
-        return f"memory://{self.name}/{ref.bucket}/{ref.key}?expires={expires_s}"
-
     @staticmethod
     def _ref(bucket: str, key: str, data: bytes, content_type: str) -> ObjectRef:
         return ObjectRef(
@@ -52,15 +48,6 @@ class InMemoryObjectStore:
 
     async def list_keys(self, bucket: str, prefix: str = "") -> list[str]:
         return sorted(k for b, k in self._objects if b == bucket and k.startswith(prefix))
-
-    async def delete(self, bucket: str, key: str) -> None:
-        self._objects.pop((bucket, key), None)
-
-    async def read(self, bucket: str, key: str) -> bytes:
-        try:
-            return self._objects[(bucket, key)][0]
-        except KeyError:
-            raise ObjectNotFoundError(f"s3://{bucket}/{key}") from None
 
     async def put_if_changed(
         self, bucket: str, key: str, data: bytes, *, content_type: str

@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Final
 
+from fleetuw.adapters.llm.decorators import BudgetExceededError
 from fleetuw.contracts.idempotency import idempotency_key
 from fleetuw.documents.extraction import flat_values
 from fleetuw.documents.fieldmap import read_values
@@ -150,7 +151,9 @@ async def evaluate(
     maps: AcordMaps,
     identifier: FormIdentifier,
     extractor: DocumentExtractor,
-) -> list[DocResult]:
+) -> tuple[list[DocResult], bool]:
+    """The scored documents, and whether the spend cap stopped the run early (the documents
+    scored before it are kept: they are paid for)."""
     results: list[DocResult] = []
     for sid, variant in cases:
         sub = world.by_id(sid)
@@ -162,17 +165,20 @@ async def evaluate(
             fmap = maps.map_for(spec.form, spec.edition)
             truth = flat_values(read_values(fmap, doc.values))
             started, started_ns = time.perf_counter(), time.time_ns()
-            ident = await identifier.identify(
-                pdfs[name],
-                filename=name,
-                idempotency_key=idempotency_key(sid, stage, f"{name}.identify"),
-            )
-            got = await extractor.extract(
-                pdfs[name],
-                form=spec,
-                variant=variant,
-                idempotency_key=idempotency_key(sid, stage, f"{name}.extract"),
-            )
+            try:
+                ident = await identifier.identify(
+                    pdfs[name],
+                    filename=name,
+                    idempotency_key=idempotency_key(sid, stage, f"{name}.identify"),
+                )
+                got = await extractor.extract(
+                    pdfs[name],
+                    form=spec,
+                    variant=variant,
+                    idempotency_key=idempotency_key(sid, stage, f"{name}.extract"),
+                )
+            except BudgetExceededError:
+                return results, True
             seconds = time.perf_counter() - started
             entries = [*ident.cost_entries, *got.cost_entries]
             wrong = sorted(
@@ -201,7 +207,7 @@ async def evaluate(
             )
             results.append(result)
             _trace_accuracy(result, started_ns)
-    return results
+    return results, False
 
 
 def _trace_accuracy(r: DocResult, started_ns: int) -> None:

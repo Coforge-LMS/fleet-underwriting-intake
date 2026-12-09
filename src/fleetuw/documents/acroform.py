@@ -3,11 +3,17 @@
 Values are plain strings for text fields and booleans for checkboxes. Fills are
 byte-deterministic: metadata is cleared and no new document ID is generated, so the same
 blank and values always produce the same bytes (seed determinism).
+
+PyMuPDF is not thread-safe, so async callers run PDF work through ``on_pdf_thread``: one
+thread, off the event loop.
 """
 
-from collections.abc import Mapping
+import asyncio
+from collections.abc import Callable, Mapping
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from enum import StrEnum
-from typing import Final
+from typing import Any, Final
 
 import pymupdf
 from pydantic import BaseModel, ConfigDict, Field
@@ -56,6 +62,16 @@ class UnknownFieldError(KeyError):
     """A value was given for a field the form does not have."""
 
 
+_PDF_THREAD: Final = ThreadPoolExecutor(max_workers=1, thread_name_prefix="pymupdf")
+
+
+async def on_pdf_thread[**P, T](fn: Callable[P, T], *args: P.args, **kwargs: P.kwargs) -> T:
+    """``fn(*args, **kwargs)`` on the one PDF thread, so the event loop keeps serving."""
+    return await asyncio.get_running_loop().run_in_executor(
+        _PDF_THREAD, lambda: fn(*args, **kwargs)
+    )
+
+
 def _open(pdf: bytes) -> pymupdf.Document:
     return pymupdf.open(stream=pdf, filetype="pdf")
 
@@ -93,21 +109,44 @@ def inventory(pdf: bytes) -> list[AcroField]:
     return list(seen.values())
 
 
+def _values(doc: Any) -> dict[str, FieldValue]:  # an open pymupdf.Document
+    out: dict[str, FieldValue] = {}
+    for page in doc:
+        for w in page.widgets():
+            if w.field_type in _TOGGLES:
+                value = w.field_value
+                if value not in (None, "", _OFF, False) and str(value) == str(w.on_state()):
+                    out[w.field_name] = True
+                continue
+            text = (w.field_value or "").strip() if isinstance(w.field_value, str) else ""
+            if text:
+                out[w.field_name] = text
+    return out
+
+
 def read_fields(pdf: bytes) -> dict[str, FieldValue]:
     """Non-empty values: text fields as stripped strings, checked boxes as ``True``."""
-    out: dict[str, FieldValue] = {}
     with _open(pdf) as doc:
-        for page in doc:
-            for w in page.widgets():
-                if w.field_type in _TOGGLES:
-                    value = w.field_value
-                    if value not in (None, "", _OFF, False) and str(value) == str(w.on_state()):
-                        out[w.field_name] = True
-                    continue
-                text = (w.field_value or "").strip() if isinstance(w.field_value, str) else ""
-                if text:
-                    out[w.field_name] = text
-    return out
+        return _values(doc)
+
+
+@dataclass(frozen=True)
+class PdfFacts:
+    """What form identification reads from a PDF, from one parse."""
+
+    widgets: int
+    values: dict[str, FieldValue]  # as ``read_fields``
+    text: list[str]  # as ``page_text``: one entry per page
+
+    @property
+    def joined_text(self) -> str:
+        return "\n".join(self.text)
+
+
+def facts(pdf: bytes) -> PdfFacts:
+    with _open(pdf) as doc:
+        widgets = sum(1 for page in doc for _ in page.widgets())
+        return PdfFacts(widgets, _values(doc), [str(page.get_text()) for page in doc])
 
 
 def fill(pdf: bytes, values: Mapping[str, FieldValue]) -> bytes:

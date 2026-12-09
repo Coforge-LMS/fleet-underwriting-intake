@@ -1,14 +1,21 @@
 """Health, and the MinIO inbox webhook running intake in the background."""
 
+import asyncio
 import json
+from typing import cast
 
 import pytest
 from fastapi.testclient import TestClient
 
 from fleetuw import __version__
-from fleetuw.agents.intake import IntakeReport
+from fleetuw.agents.intake import IntakeAgent, IntakeReport
+from fleetuw.api import inbox
+from fleetuw.api.deps import Deps
+from fleetuw.api.inbox import resume_unfinished, run_intake
 from fleetuw.config.infra import ARTIFACTS_BUCKET, INBOX_BUCKET
+from fleetuw.contracts.activities import IntakeInput
 from fleetuw.contracts.manifest import MANIFEST_NAME
+from fleetuw.contracts.refs import ObjectRef
 from fleetuw.domain.extract import SubmissionExtract
 from fleetuw.ports.storage import get_model
 from fleetuw.seed.build import AcordRenderer, inbox_package
@@ -37,7 +44,8 @@ def _with_package(world: World, renderer: AcordRenderer, sid: str = RIDGELINE) -
 
 
 def test_healthz() -> None:
-    r = _client().get("/healthz")
+    with _client() as client:  # runs startup (the resume check) and shutdown too
+        r = client.get("/healthz")
     assert r.status_code == 200
     assert r.json() == {"status": "ok", "service": "api", "version": __version__}
 
@@ -134,3 +142,36 @@ def test_minio_event_rejects_missing_or_bad_token(headers: dict[str, str]) -> No
 def test_minio_event_rejects_malformed_body() -> None:
     r = _client().post("/events/minio", json={"Records": [{"nope": 1}]})
     assert r.status_code == 422
+
+
+@pytest.mark.slow
+def test_startup_resumes_a_run_that_has_no_report(
+    world: World, fake_renderer: AcordRenderer
+) -> None:
+    api = _with_package(world, fake_renderer)
+    manifest = api.run(api.store.stat(INBOX_BUCKET, f"{RIDGELINE}/{MANIFEST_NAME}"))
+    assert manifest is not None
+    report = f"extraction/{RIDGELINE}/{manifest.sha256[:12]}.report.json"
+
+    async def resume_twice() -> tuple[int, int]:
+        deps = Deps(api.settings, adapters=api.adapters)
+        first = await resume_unfinished(deps)
+        await asyncio.gather(*first)
+        return len(first), len(await resume_unfinished(deps))
+
+    assert api.run(resume_twice()) == (1, 0)  # once the report exists, nothing to resume
+    assert api.run(api.store.stat(ARTIFACTS_BUCKET, report)) is not None
+
+
+def test_a_run_already_in_progress_is_not_started_twice() -> None:
+    class _MustNotRun:
+        async def run(self, inp: IntakeInput) -> None:
+            raise AssertionError("started a second time")
+
+    ref = ObjectRef(bucket=INBOX_BUCKET, key=f"{RIDGELINE}/manifest.json", sha256="a" * 64)
+    inp = IntakeInput(submission_id=RIDGELINE, run_id="r1", stage="intake", manifest_ref=ref)
+    inbox._running.add(f"{RIDGELINE}/r1")
+    try:
+        asyncio.run(run_intake(cast(IntakeAgent, _MustNotRun()), inp))
+    finally:
+        inbox._running.discard(f"{RIDGELINE}/r1")

@@ -19,7 +19,7 @@ x-app-env: &app-env
   MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:?set in .env}
   MINIO_WEBHOOK_TOKEN: ${MINIO_WEBHOOK_TOKEN:?set in .env}
   OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
-  # Adapter profile (config/adapters.yaml) and Claude on Microsoft Foundry (ADR-009).
+  # Adapter profile (src/fleetuw/config/wiring.py) and Claude on Microsoft Foundry (ADR-009).
   ADAPTERS_PROFILE: ${ADAPTERS_PROFILE:-local}
   LLM_BACKEND: ${LLM_BACKEND:-foundry}
   ANTHROPIC_FOUNDRY_API_KEY: ${ANTHROPIC_FOUNDRY_API_KEY:-}

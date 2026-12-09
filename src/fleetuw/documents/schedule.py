@@ -18,7 +18,14 @@ from typing import Any, Final
 from openpyxl import Workbook, load_workbook
 from openpyxl.utils import get_column_letter
 
-from fleetuw.documents.fieldmap import MapError, ReadResult, ValueFormat, get_path, set_path
+from fleetuw.documents.fieldmap import (
+    MapError,
+    ReadResult,
+    ValueFormat,
+    driver_number,
+    get_path,
+    set_path,
+)
 
 SHEET: Final = "Drivers"
 GROUP_PATH: Final = "drivers"
@@ -53,7 +60,7 @@ def _cell(fmt: ValueFormat, value: Any) -> Any:
         case ValueFormat.CSV:
             return ", ".join(str(v) for v in value) or None
         case ValueFormat.DRIVER_ID:
-            return int(str(value).lstrip("Dd"))
+            return driver_number(value)
         case _:
             return str(value)
 
@@ -67,9 +74,10 @@ def _uncell(fmt: ValueFormat, value: Any) -> Any:
         raise MapError(f"expected a date, got {value!r}")
     if fmt is ValueFormat.CSV:
         return [p.strip() for p in str(value).split(",") if p.strip()]
-    if fmt in (ValueFormat.INT, ValueFormat.DRIVER_ID):
-        n = int(value)
-        return f"D{n:02d}" if fmt is ValueFormat.DRIVER_ID else n
+    if fmt is ValueFormat.DRIVER_ID:
+        return f"D{driver_number(value):02d}"
+    if fmt is ValueFormat.INT:
+        return int(value)
     return str(value).strip()
 
 
@@ -133,8 +141,10 @@ def read_schedule(data: bytes) -> ReadResult:
             if not row or row[0] is None:
                 continue
             try:
-                index = int(str(row[0])) - 1
-            except (TypeError, ValueError):
+                index = driver_number(row[0]) - 1
+            except ValueError:
+                index = -1
+            if index < 0:
                 result.errors.append(f"row {n}: driver number {row[0]!r}")
                 continue
             item = slots.setdefault(index, {})

@@ -1,30 +1,33 @@
-"""What the routes use, built from the Container on first use (``/healthz`` needs none)."""
+"""What the routes use, built on first use (``/healthz`` needs none)."""
 
 from fleetuw.agents import intake
 from fleetuw.agents.intake import IntakeAgent
-from fleetuw.config.container import Container
+from fleetuw.config import wiring
 from fleetuw.config.settings import Settings
 from fleetuw.ports import ObjectStore
 
 
 class Deps:
-    def __init__(self, settings: Settings, *, container: Container | None = None) -> None:
+    def __init__(self, settings: Settings, *, adapters: wiring.Adapters | None = None) -> None:
         self.settings = settings
-        self._container = container
+        self._adapters = adapters
         self._intake: IntakeAgent | None = None
 
     @property
-    def container(self) -> Container:
-        if self._container is None:
-            self._container = Container.from_settings(self.settings)
-        return self._container
+    def adapters(self) -> wiring.Adapters:
+        if self._adapters is None:
+            self._adapters = wiring.build(self.settings)
+        return self._adapters
 
     @property
     def store(self) -> ObjectStore:
-        return self.container.object_store
+        return self.adapters.object_store
 
     @property
     def intake(self) -> IntakeAgent:
         if self._intake is None:
-            self._intake = self.container.inject(intake.build)
+            a = self.adapters
+            self._intake = intake.build(
+                self.settings, a.object_store, a.form_identifier, a.document_extractor
+            )
         return self._intake

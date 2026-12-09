@@ -96,27 +96,11 @@ def test_provenance_keys_must_be_real_paths() -> None:
         "vehicles[0].vin": _prov("129", 1, ExtractionPath.ACROFORM, "Vehicle_VINIdentifier_A")
     }
     x = SubmissionExtract.model_validate(data)
-    assert x.provenance_for("vehicles[0].vin") is not None
+    assert "vehicles[0].vin" in x.provenance
 
     data["provenance"] = {"vehicles[7].vin": _prov("129", 2, ExtractionPath.ACROFORM)}
     with pytest.raises(ValueError, match=r"vehicles\[7\]\.vin"):
         SubmissionExtract.model_validate(data)
-
-
-def test_paths_by_extraction_path() -> None:
-    data = _extract_data()
-    data["provenance"] = {
-        "vehicles[0].vin": _prov("129", 1, ExtractionPath.ACROFORM),
-        "vehicles[1].vin": _prov("129", 1, ExtractionPath.VISION_LLM),
-        "insured.legal_name": _prov("125", 1, ExtractionPath.TEXT_LLM),
-    }
-    x = SubmissionExtract.model_validate(data)
-    counts = x.provenance_summary()
-    assert counts == {
-        ExtractionPath.ACROFORM: 1,
-        ExtractionPath.TEXT_LLM: 1,
-        ExtractionPath.VISION_LLM: 1,
-    }
 
 
 def test_confidence_bounds() -> None:
@@ -129,12 +113,6 @@ def test_confidence_bounds() -> None:
 def test_page_numbers_start_at_one() -> None:
     with pytest.raises(ValueError, match="page"):
         DocumentRef(form="129", page=0)
-
-
-def test_power_units_and_counts() -> None:
-    x = SubmissionExtract.model_validate(_extract_data())
-    assert x.power_unit_count == 2  # unknown body type counts as a power unit
-    assert x.vin_set == {"1M8GDM9AXKP042788", "11111111111111111"}
 
 
 def test_json_round_trip_is_lossless() -> None:

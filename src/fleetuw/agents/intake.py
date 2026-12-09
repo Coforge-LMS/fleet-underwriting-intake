@@ -48,6 +48,11 @@ log = logging.getLogger(__name__)
 CONCURRENCY: Final = 4
 
 
+def artifacts_base(submission_id: str, run_id: str) -> str:
+    """``{base}.json`` is the extract, ``{base}.report.json`` the report (in ``artifacts``)."""
+    return f"extraction/{submission_id}/{run_id}"
+
+
 class IntakeFailedError(PermanentStageError):
     """No usable extract (e.g. no insured name anywhere). Not retryable: a human must look."""
 
@@ -233,7 +238,7 @@ class IntakeAgent:
             dropped_rows=assembly.dropped_rows,
             cost=cost,
         )
-        base = f"extraction/{inp.submission_id}/{inp.run_id}"
+        base = artifacts_base(inp.submission_id, inp.run_id)
         await put_model(self._store, ARTIFACTS_BUCKET, f"{base}.report.json", report)
         extract = assembly.extract
         if extract is None:

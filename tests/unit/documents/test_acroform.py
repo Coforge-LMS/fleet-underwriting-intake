@@ -1,5 +1,7 @@
 """AcroForm primitives and the PDF variants, on fake blanks built from the inventories."""
 
+import threading
+
 import pytest
 
 from fleetuw.documents import acroform, variants
@@ -73,3 +75,22 @@ def test_scanned_has_no_text_layer_and_no_fields(filled: bytes) -> None:
 def test_scan_is_seeded(filled: bytes) -> None:
     assert variants.scan(filled, seed=7) == variants.scan(filled, seed=7)
     assert variants.scan(filled, seed=7) != variants.scan(filled, seed=8)
+
+
+@pytest.mark.parametrize("variant", ["fillable", "flattened"])
+def test_facts_are_the_separate_reads_in_one_parse(filled: bytes, variant: str) -> None:
+    pdf = filled if variant == "fillable" else variants.flatten(filled)
+    got = acroform.facts(pdf)
+    assert got.widgets == acroform.field_count(pdf)
+    assert got.values == acroform.read_fields(pdf)
+    assert got.text == acroform.page_text(pdf)
+
+
+async def test_pdf_work_runs_on_one_thread_off_the_event_loop(filled: bytes) -> None:
+    def where(pdf: bytes) -> tuple[str, int]:
+        return threading.current_thread().name, acroform.page_count(pdf)
+
+    first, second = [await acroform.on_pdf_thread(where, filled) for _ in range(2)]
+    assert first[0] == second[0] != threading.current_thread().name
+    assert first[0].startswith("pymupdf")
+    assert first[1] == acroform.page_count(filled)

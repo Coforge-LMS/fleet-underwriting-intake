@@ -54,11 +54,6 @@ class ObjectStoreContract:
         stored = await put_model(store, "artifacts", "model.json", ref)
         assert await get_model(store, stored, ObjectRef) == ref
 
-    async def test_presigned_url_names_the_object(self, store: ObjectStore) -> None:
-        ref = await store.put_bytes("artifacts", "p/q.pdf", b"%PDF")
-        url = await store.presigned_get_url(ref, expires_s=60)
-        assert "p/q.pdf" in url
-
     async def test_put_if_changed_skips_identical_bytes(self, store: ObjectStore) -> None:
         first, written = await store.put_if_changed("artifacts", "c", b"v1", content_type="a/b")
         assert written
@@ -70,20 +65,11 @@ class ObjectStoreContract:
         assert written
         assert await store.get_bytes(second) == b"v2"
 
-    async def test_read_returns_the_current_bytes(self, store: ObjectStore) -> None:
-        await store.put_bytes("artifacts", "r", b"v1")
-        await store.put_bytes("artifacts", "r", b"v2")
-        assert await store.read("artifacts", "r") == b"v2"
-        with pytest.raises(ObjectNotFoundError):
-            await store.read("artifacts", "nope")
-
-    async def test_list_keys_by_prefix_then_delete(self, store: ObjectStore) -> None:
+    async def test_list_keys_by_prefix(self, store: ObjectStore) -> None:
         for key in ("list/b", "list/a", "other"):
             await store.put_bytes("artifacts", key, b"x")
         assert await store.list_keys("artifacts", "list/") == ["list/a", "list/b"]
-        await store.delete("artifacts", "list/a")
-        await store.delete("artifacts", "list/a")  # already gone: not an error
-        assert await store.list_keys("artifacts", "list/") == ["list/b"]
+        assert "other" in await store.list_keys("artifacts")
 
 
 LLM_ANSWER = Answer(city="Columbus", population=905748)

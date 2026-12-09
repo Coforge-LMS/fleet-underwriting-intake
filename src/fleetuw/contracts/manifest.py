@@ -40,6 +40,3 @@ class SubmissionManifest(BaseModel):
     insured_name: str
     received_at: AwareDatetime
     files: list[ManifestFile] = Field(min_length=1)
-
-    def file(self, name: str) -> ManifestFile | None:
-        return next((f for f in self.files if f.name == name), None)

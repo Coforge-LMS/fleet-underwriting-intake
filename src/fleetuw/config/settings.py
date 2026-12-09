@@ -25,9 +25,6 @@ class Settings(BaseSettings):
     minio_access_key: str = "fleetuw"
     minio_secret_key: SecretStr = SecretStr("fleetuw-dev-secret")
     minio_secure: bool = False
-    # The host a browser reaches MinIO on: presigned URLs are signed for it (the API's own
-    # client talks to minio:9000 inside compose). None: sign for minio_endpoint.
-    minio_public_url: str | None = None
     # Shared secret MinIO sends in the Authorization header of bucket notifications.
     minio_webhook_token: SecretStr | None = None
 
@@ -36,8 +33,8 @@ class Settings(BaseSettings):
     contracts_dir: Path = Path("contracts")
     # Git-ignored local copies of the licensed ACORD blanks (ADR-006).
     acord_cache_dir: Path = Path(".cache/acord")
-    # Profile in config/adapters.yaml that binds ports to adapters.
-    adapters_profile: str = "local"
+    # Which adapters back the ports (fleetuw.config.wiring): in-memory and no LLM, or live.
+    adapters_profile: Literal["test", "local"] = "local"
 
     # ── LLM (ADR-005, ADR-009). Claude on Microsoft Foundry by default. ──
     llm_backend: Literal["foundry", "anthropic"] = "foundry"

@@ -52,5 +52,5 @@ make help
 | The agent | `src/fleetuw/agents/intake.py` |
 | What intake tells Claude | `config/prompts/*.md`, then `make extraction-eval` ([runbook](docs/runbook.md#evaluate)) |
 | Which model each step uses | `config/models.yaml` |
-| Which adapter backs a port | `config/adapters.yaml` |
+| Which adapter backs a port | `src/fleetuw/config/wiring.py` |
 | ACORD editions and field maps | `config/acord/` |
