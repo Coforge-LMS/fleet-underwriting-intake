@@ -2,7 +2,7 @@
 
 The intake agent for commercial fleet auto submissions. A broker package lands in MinIO. Intake
 identifies each ACORD form, extracts it the cheapest way that works (AcroForm fields, then text
-plus an LLM, then page images plus the LLM), and writes a `SubmissionExtract` and a report back
+plus an LLM, then the PDF itself plus the LLM), and writes a `SubmissionExtract` and a report back
 to MinIO. Everything runs in Docker Compose.
 
 ```

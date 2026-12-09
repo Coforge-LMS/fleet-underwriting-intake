@@ -14,13 +14,13 @@ Tiers are configured in `config/models.yaml`; code asks for a tier, never a mode
 |---|---|---|
 | `classify` | `qwen3-vl-8b-thinking` | Form identification from page-1 header/footer crops, only when the AcroForm signature and the printed footer both fail (scans) |
 | `extract_text` | `qwen3-vl-8b-thinking` | Flattened PDFs: the text layer, read in order |
-| `extract_vision` | `qwen3-vl-8b-thinking` | Scanned PDFs: one PNG per page |
+| `extract_vision` | `qwen3-vl-8b-thinking` | Scanned PDFs: the PDF itself as a document block (not yet readable by Qwen, see ADR-016) |
 
 The model runs on Ollama through LiteLLM ([ADR-016](ADR-016-litellm-llm-provider.md)). Locally
 every tier uses the same 8B model; the tiers stay so a hosted deployment (Qwen3-VL-235B on
 Bedrock, later) can give each task its own model with a config change.
 
-- Extraction cascade: AcroForm (0 tokens) → text layer + LLM → page images + LLM.
+- Extraction cascade: AcroForm (0 tokens) → text layer + LLM → PDF + LLM.
 - Fields read by each path carry a confidence from `models.yaml` (AcroForm 1.0, text 0.9,
   vision 0.8) in their provenance.
 - Every call goes through the `LLMProvider` port, wrapped by PII redaction, metering

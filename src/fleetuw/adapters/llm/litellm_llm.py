@@ -4,8 +4,8 @@
   LiteLLM model string (``deployment``), e.g. ``ollama_chat/qwen3-vl:8b-thinking`` locally.
   Changing provider is a config change.
 - Messages: callers build provider-neutral blocks (``text``, base64 ``image``); they are
-  translated to the OpenAI chat format here. PDFs are not sent: the vision extractor renders
-  pages to PNG first. Prompt-cache hints are dropped (no local equivalent).
+  translated to the OpenAI chat format here. A PDF ``document`` block is rejected: the
+  configured vision models read images only. Prompt-cache hints are dropped.
 - Structured output: ``response_format`` with a strict JSON schema, then pydantic validation
   here. A refusal, truncation or schema mismatch returns ``value=None`` with usage intact.
 - Thinking models: the reasoning is not part of the answer. LiteLLM returns it separately
@@ -182,7 +182,7 @@ def _block(block: dict[str, Any]) -> dict[str, Any]:
         return {"type": "image_url", "image_url": {"url": url}}
     raise LlmRequestError(
         f"unsupported content block {kind!r}: send text or base64 images "
-        "(render a PDF document to page images first)"
+        "(PDF documents must be sent as page images)"
     )
 
 

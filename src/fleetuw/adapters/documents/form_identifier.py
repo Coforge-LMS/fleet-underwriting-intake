@@ -9,6 +9,7 @@ The result's ``edition`` is ``None`` when nothing matches a registered edition; 
 agent then raises ``DQ_UNKNOWN_FORM_EDITION``.
 """
 
+import base64
 import hashlib
 import logging
 
@@ -23,7 +24,6 @@ from fleetuw.documents.identify import (
     from_printed_text,
     header_footer_png,
     mentions_acord,
-    png_block,
 )
 from fleetuw.domain.acord import AcordFormRegistry, AcordFormSpec, FormEdition
 from fleetuw.llm.models import ModelsConfig
@@ -104,7 +104,17 @@ class AcordFormIdentifier:
         assert self._llm is not None  # noqa: S101 - checked by the caller
         tier = self._models.tier("classify")
         key = idempotency_key or f"adhoc:identify:{hashlib.sha256(pdf).hexdigest()[:16]}"
-        images = [png_block(png) for png in await acroform.on_pdf_thread(header_footer_png, pdf)]
+        images = [
+            {
+                "type": "image",
+                "source": {
+                    "type": "base64",
+                    "media_type": "image/png",
+                    "data": base64.standard_b64encode(png).decode(),
+                },
+            }
+            for png in await acroform.on_pdf_thread(header_footer_png, pdf)
+        ]
         request = LlmRequest(
             model=tier.model,
             system=self._system,

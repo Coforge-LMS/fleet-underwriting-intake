@@ -42,7 +42,7 @@ class Settings(BaseSettings):
     llm_api_base: str | None = None
     # Not needed for a local Ollama.
     llm_api_key: SecretStr | None = None
-    # A thinking model reading several page images on a laptop takes minutes.
+    # A thinking model reading images on a laptop takes minutes.
     llm_timeout_s: float = 600
     models_file: Path = Path("config/models.yaml")
     pricing_file: Path = Path("config/pricing.yaml")

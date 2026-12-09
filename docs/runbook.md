@@ -64,7 +64,8 @@ no prompts, completions or extracted values). The same logs also go to `docker c
 ## Extraction and the LLM
 
 Intake reads each PDF the cheapest way that works: AcroForm fields (fillable, 0 tokens) →
-text layer + LLM (flattened) → one PNG per page + LLM (scanned). Scans are identified by the
+text layer + LLM (flattened) → the PDF itself + LLM (scanned; not yet readable by Qwen,
+see below). Scans are identified by the
 LLM from page-1 header/footer crops. Calls go through LiteLLM to the model each tier names in
 `config/models.yaml` (ADR-016). Adapters are chosen by `ADAPTERS_PROFILE`:
 
@@ -90,11 +91,15 @@ lines: make reads `.env` too.
 
 Each tier's `context_window` is sent to Ollama as `num_ctx` (keep it the same for tiers that
 share a model, or Ollama reloads the model between them): without it Ollama loads the model
-with 4096 tokens of context and silently cuts a multi-page prompt. A scan with more pages
-than fit is not sent: its read fails with "do not fit the … context" and the document is
-flagged; raise `context_window` for it. The model reasons before
+with 4096 tokens of context and silently cuts a multi-page prompt. The model reasons before
 answering, and the reasoning spends `max_tokens`; if a tier runs out, the call returns no
 answer (`stop_reason` `max_tokens` in the log) and intake escalates or flags the document.
+
+**Scanned PDFs are not read yet.** The vision path sends the PDF as a `document` block, and
+Qwen3-VL on Ollama reads only images, so the adapter rejects it: the document fails with
+`LlmRequestError: unsupported content block 'document'` in its report, and the rest of the
+submission is still processed. The same applies when a flattened PDF's text read escalates to
+vision. Turning scans into images is separate work.
 
 ### Evaluate
 

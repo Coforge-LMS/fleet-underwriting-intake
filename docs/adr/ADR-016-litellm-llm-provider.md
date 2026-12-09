@@ -19,9 +19,10 @@ it answers**, inside the same output budget.
    a `bedrock/…` string later. Settings: `LLM_API_BASE`, `LLM_API_KEY` (unused by Ollama),
    `LLM_TIMEOUT_S`.
 3. **Provider-neutral content.** Callers send `text` and base64 `image` blocks; the adapter
-   translates them to the OpenAI chat format. The vision extractor renders each PDF page to a
-   150 dpi PNG (`documents/identify.page_pngs`, about 2100 tokens a page). A `document` block
-   is a `LlmRequestError`.
+   translates them to the OpenAI chat format. A `document` (PDF) block is a `LlmRequestError`:
+   Qwen3-VL reads images only. The vision extractor still sends the PDF, so scanned documents
+   (and flattened ones whose text read escalates to vision) fail per document until scans are
+   sent as images; that conversion is separate work, outside this adapter.
 4. **Structured outputs** use `response_format` with a strict JSON schema (refs inlined,
    every object closed and fully required; Ollama applies it as constrained decoding), then
    explicit pydantic validation. A refusal, truncation or schema mismatch is `value=None`
@@ -34,8 +35,7 @@ it answers**, inside the same output budget.
 6. **Tier and context.** Each request names its tier, which picks the deployment and the
    `context_window`, sent to Ollama as `num_ctx`. Ollama loads a model with 4096 tokens of
    context unless told and reloads it whenever the size changes, so tiers sharing a model keep
-   one size (32768). A scan with more pages than fit beside the answer budget (about 2300
-   tokens a page) fails its read instead of being silently truncated.
+   one size (32768). One page image is about 2100 tokens at 150 dpi.
 7. **Errors and retries.** LiteLLM does not retry (`num_retries=0`). Connection errors,
    timeouts, 408/409/429 and 5xx are `LlmUnavailableError` (retry); other errors, such as a
    model not pulled (404) or a mistyped provider prefix, are `LlmRequestError`.
@@ -55,11 +55,13 @@ it answers**, inside the same output budget.
 - ⚠️ The 8B model is slower and less accurate than a large hosted model, most of all on scans.
   The eval thresholds are unchanged, so `make extraction-eval` may fail on it; that is
   accepted for local development.
-- ⚠️ A multi-page scan can take minutes on a laptop (`LLM_TIMEOUT_S`, default 600 s).
+- ⚠️ Scanned PDFs cannot be read until they are sent as images (decision 3).
+- ⚠️ A call with several images can take minutes on a laptop (`LLM_TIMEOUT_S`, default 600 s).
 - ⚠️ LiteLLM releases often; it is pinned to one minor version.
 
 ## Alternatives considered
 - **A LiteLLM proxy service.** One more container to run, for no gain with one caller.
 - **A hand-written OpenAI-compatible client on httpx.** Covers Ollama, but Bedrock would need
   a second adapter.
-- **Sending the PDF and letting the provider render it.** Ollama does not accept PDFs.
+- **Rendering PDFs to images inside the adapter.** Keeps the adapter to transport only;
+  how scans become images belongs to the document reading code.

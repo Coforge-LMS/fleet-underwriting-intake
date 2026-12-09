@@ -25,7 +25,7 @@ fleets, as **fillable**, **flattened** or **scanned** PDFs, with known defects p
 1. Identifies each PDF's ACORD form and edition. PDFs that are not ACORD forms, such as loss
    runs, are listed in the report and skipped.
 2. Reads each form the cheapest way that works: AcroForm fields, then the text layer plus
-   the LLM, then images of the pages plus the LLM ([ADR-005](adr/ADR-005-model-tiers.md)).
+   the LLM, then the PDF itself plus the LLM ([ADR-005](adr/ADR-005-model-tiers.md)).
 3. Fills in from the driver schedule what the 127 and 163 do not carry.
 4. Validates the result and raises data-quality flags: vehicle or driver count mismatch, an
    invalid VIN, a missing required field, an unknown form edition, or a document it could not
