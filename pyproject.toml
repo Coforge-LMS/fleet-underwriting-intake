@@ -18,11 +18,12 @@ dependencies = [
     "openpyxl>=3.1.5",
     "pillow>=13.0.0",
     "minio>=7.2.20",
-    "anthropic>=2.16,<3",
     "opentelemetry-sdk>=1.45.3",
     "opentelemetry-exporter-otlp-proto-grpc>=1.45.3",
     "opentelemetry-instrumentation-fastapi>=0.66b3",
     "opentelemetry-instrumentation-httpx>=0.66b3",
+    "litellm>=1.113,<1.114",
+    "openai>=2.20,<4",
 ]
 
 [project.scripts]
@@ -166,9 +167,10 @@ ignore_imports = ["fleetuw.config.wiring -> fleetuw.adapters.**"]
 name = "infrastructure clients stay in adapters and the composition roots"
 type = "forbidden"
 source_modules = ["fleetuw.*"]
-forbidden_modules = ["minio", "anthropic"]
+forbidden_modules = ["minio", "litellm", "openai"]
 allow_indirect_imports = true
 ignore_imports = [
     "fleetuw.adapters.** -> minio",
-    "fleetuw.adapters.** -> anthropic",
+    "fleetuw.adapters.** -> litellm",
+    "fleetuw.adapters.** -> openai",
 ]

@@ -35,7 +35,7 @@ def test_every_profile_builds_its_adapters(profile: str, store: str) -> None:
 
 def test_the_live_llm_is_redacted_metered_and_traced() -> None:
     llm = wiring.llm_provider(make_settings(adapters_profile="local"))
-    assert _chain(llm) == ["TracedLLM", "MeteredLLM", "PiiRedactingLLM", "ClaudeLLM"]
+    assert _chain(llm) == ["TracedLLM", "MeteredLLM", "PiiRedactingLLM", "LiteLLM"]
 
 
 def test_the_test_profile_binds_no_llm() -> None:

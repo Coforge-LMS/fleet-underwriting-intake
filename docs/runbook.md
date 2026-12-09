@@ -31,9 +31,9 @@ the MinIO → API webhook (`POST /events/minio`). The API answers 202 and runs i
 background. The run id is the first 12 hex characters of the manifest's sha256, so dropping
 the same package again rewrites the same objects.
 
-Fillable packages (`SUB-2026-0001`, …) never call Claude. Flattened (`SUB-2026-0002`) and
-scanned (`SUB-2026-0008`) ones call live Claude and need the Foundry keys below; without them
-the run fails with `LlmRequestError: … is not set` in the API log and writes no artifacts.
+Fillable packages (`SUB-2026-0001`, …) never call the LLM. Flattened (`SUB-2026-0002`) and
+scanned (`SUB-2026-0008`) ones call the live LLM and need Ollama running with the model pulled
+(below). A scanned package takes minutes on a laptop.
 
 ### Data layout (MinIO)
 
@@ -58,61 +58,61 @@ The API exports its `fleetuw.*` logs and its spans over OTLP to the collector, w
 to the MinIO `telemetry` bucket every few seconds (`infra/otel-collector.yaml`, `awss3` exporter).
 There is no viewer: read the JSON files in the MinIO console or with `mc`. Each log record carries
 the `traceId`/`spanId` of the span it was written in. An intake run is one `intake` span with an
-`extraction.document` child per PDF and a `chat <model>` span per Claude call (metadata only:
+`extraction.document` child per PDF and a `chat <model>` span per LLM call (metadata only:
 no prompts, completions or extracted values). The same logs also go to `docker compose logs api`.
 
-## Extraction and Claude
+## Extraction and the LLM
 
 Intake reads each PDF the cheapest way that works: AcroForm fields (fillable, 0 tokens) →
-text layer + Sonnet (flattened) → the PDF itself + Sonnet (scanned). Scans are identified by
-Haiku from page-1 header/footer crops. Adapters are chosen by `ADAPTERS_PROFILE`:
+text layer + LLM (flattened) → the PDF itself + LLM (scanned; not yet readable by Qwen,
+see below). Scans are identified by the
+LLM from page-1 header/footer crops. Calls go through LiteLLM to the model each tier names in
+`config/models.yaml` (ADR-016). Adapters are chosen by `ADAPTERS_PROFILE`:
 
-| Profile | Object store | Claude |
+| Profile | Object store | LLM |
 |---|---|---|
 | `test` (unit tests) | in memory | none bound; tests inject a scripted fake |
-| `local` (compose default, the eval) | MinIO | live, Microsoft Foundry (ADR-009) |
+| `local` (compose default, the eval) | MinIO | live: Qwen3-VL-8B-Thinking on the host's Ollama |
 
-### Foundry credentials
+### Local LLM (Ollama)
 
-Put these in `.env` yourself (never paste a key into chat or a commit):
-
-Haiku and Sonnet are deployed on **separate Foundry resources**, each with its own key. The
-resource is the `{resource}` in `https://{resource}.services.ai.azure.com/anthropic/v1/messages`.
-An endpoint URL pasted from the Azure portal works too (`…services.ai.azure.com/…` or
-`…openai.azure.com/…`): only its first host label is used.
+Ollama runs on your Mac, outside Docker, so it can use the GPU. Once:
 
 ```bash
-LLM_BACKEND=foundry
-ANTHROPIC_FOUNDRY_HAIKU_RESOURCE=<haiku-resource>
-ANTHROPIC_FOUNDRY_HAIKU_API_KEY=...
-ANTHROPIC_FOUNDRY_SONNET_RESOURCE=<sonnet-resource>
-ANTHROPIC_FOUNDRY_SONNET_API_KEY=...
-MAX_EVAL_USD=5
+brew install ollama
+ollama serve                       # or start the Ollama app
+ollama pull qwen3-vl:8b-thinking   # about 6.2 GB
 ```
 
-Haiku identifies scanned forms; Sonnet does extraction. `MAX_EVAL_USD` caps the extraction
-eval. Keep comments off these lines: make reads `.env` too. To use the first-party Claude
-API instead, set `LLM_BACKEND=anthropic` and `ANTHROPIC_API_KEY`.
+With `LLM_API_BASE` blank in `.env`, compose reaches Ollama at
+`http://host.docker.internal:11434` and the eval (on the host) at `http://localhost:11434`. Set
+it only for an Ollama elsewhere. `LLM_API_KEY` stays empty for Ollama. Keep comments off `.env`
+lines: make reads `.env` too.
 
-A family without its own variables falls back to `ANTHROPIC_FOUNDRY_RESOURCE` /
-`ANTHROPIC_FOUNDRY_API_KEY` (one resource for everything). Opus, once deployed, takes
-`ANTHROPIC_FOUNDRY_OPUS_RESOURCE` / `_API_KEY` the same way.
+Each tier's `context_window` is sent to Ollama as `num_ctx` (keep it the same for tiers that
+share a model, or Ollama reloads the model between them): without it Ollama loads the model
+with 4096 tokens of context and silently cuts a multi-page prompt. The model reasons before
+answering, and the reasoning spends `max_tokens`; if a tier runs out, the call returns no
+answer (`stop_reason` `max_tokens` in the log) and intake escalates or flags the document.
 
-Deployments are expected to be named `claude-sonnet-5-5` and `claude-haiku-5-5`; map other
-names under `deployment:` in `config/models.yaml`.
+**Scanned PDFs are not read yet.** The vision path sends the PDF as a `document` block, and
+Qwen3-VL on Ollama reads only images, so the adapter rejects it: the document fails with
+`LlmRequestError: unsupported content block 'document'` in its report, and the rest of the
+submission is still processed. The same applies when a flattened PDF's text read escalates to
+vision. Turning scans into images is separate work.
 
 ### Evaluate
 
 ```bash
-make extraction-eval       # live Claude on the eval set → docs/extraction-accuracy.md; exit 1 below a threshold
+make extraction-eval       # the live LLM on the eval set → docs/extraction-accuracy.md; exit 1 below a threshold
 uv run fleetuw extraction eval --case SUB-2026-0008:scanned --max-usd 1   # one case
 ```
 
-The eval needs the cached blanks (`make fetch-acord`) and the Foundry keys. It stops before
-the next call once the spend reaches `MAX_EVAL_USD` (default $5; the default set is about
-$0.40). Thresholds: fillable 100%, flattened ≥ 98%, scanned ≥ 95%, and VIN / date of birth /
+The eval needs the cached blanks (`make fetch-acord`) and Ollama with the model pulled. It stops before
+the next call once the spend reaches `MAX_EVAL_USD` (default $5). The local model is priced at
+$0, so the cap matters only for a hosted model. Thresholds: fillable 100%, flattened ≥ 98%, scanned ≥ 95%, and VIN / date of birth /
 licence number exact. Run it by hand after changing a prompt, a field map or `models.yaml`: it is
-the only accuracy check, since no Claude responses are recorded and nothing runs it automatically.
+the only accuracy check, since no LLM responses are recorded and nothing runs it automatically.
 
 **Prompts** are Markdown files in `config/prompts/`, named after the model tiers in
 `config/models.yaml`. `{placeholders}` are filled in by the code. `*.user.md` files are the
@@ -127,7 +127,9 @@ edit, `docker compose restart api`, then rerun the eval.
 | `fetch-acord`: sha256 mismatch | The upstream file changed. Do not use it: confirm the new edition, update `config/acord/sources.yaml` and run `fleetuw acord inventory --check` |
 | `inbox drop`: "blank missing or corrupt" | Run `make fetch-acord` (blanks come only from `.cache/acord`) |
 | `BudgetExceededError` during the eval | `MAX_EVAL_USD` reached. Raise the cap or run fewer `--case`s |
-| `intake … failed` with `LlmRequestError: …API_KEY is not set` in the API log | A flattened or scanned package needs live Claude: add the Foundry variables to `.env` (above), `docker compose up -d api`, then clear `submissions-inbox/{SID}/` and drop again |
+| `intake … failed` with `LlmUnavailableError: LLM connection failed` in the API log | Ollama is not running or not reachable: `ollama serve`, check `curl localhost:11434/api/tags`, then clear `submissions-inbox/{SID}/` and drop again |
+| `LlmRequestError: LLM returned 404` in the API log | The model is not pulled: `ollama pull qwen3-vl:8b-thinking` |
+| Extraction `stop_reason=max_tokens` warnings, documents flagged `DQ_LOW_CONFIDENCE` | The model ran out of tokens while reasoning: raise the tier's `max_tokens` (and `context_window`) in `config/models.yaml` |
 | Inbox drop starts nothing | The package bytes are unchanged, so no PUT event fired. Delete `submissions-inbox/{SID}/` in the MinIO console and drop again; check `docker compose logs api` for `POST /events/minio` |
 | `intake {SID}/{run_id} failed` in the API log | The traceback follows in the same log (and in `telemetry/`); the report, if written, is at `artifacts/extraction/{SID}/{run_id}.report.json` |
 | An API restart while intake was running | Nothing to do: at start the API reruns every inbox manifest that has no report yet (`resuming intake {SID}/{run_id}` in the log) |

@@ -2,7 +2,7 @@
 
 The intake agent for commercial fleet auto submissions. A broker package lands in MinIO. Intake
 identifies each ACORD form, extracts it the cheapest way that works (AcroForm fields, then text
-plus Claude, then the PDF itself plus Claude), and writes a `SubmissionExtract` and a report back
+plus an LLM, then the PDF itself plus the LLM), and writes a `SubmissionExtract` and a report back
 to MinIO. Everything runs in Docker Compose.
 
 ```
@@ -25,9 +25,9 @@ make demo                            # .env, MinIO + collector + API, ACORD blan
 make inbox-drop SID=SUB-2026-0001    # render a package into the inbox: intake runs
 ```
 
-`SUB-2026-0001` is fillable, so intake needs no Claude. Flattened and scanned packages
-(`SUB-2026-0002`, `SUB-2026-0008`, …) call live Claude: put your Foundry keys in `.env` first
-([runbook](docs/runbook.md#foundry-credentials)).
+`SUB-2026-0001` is fillable, so intake needs no LLM. Flattened and scanned packages
+(`SUB-2026-0002`, `SUB-2026-0008`, …) call Qwen3-VL on your Mac's Ollama: install it and pull
+the model first ([runbook](docs/runbook.md#local-llm-ollama)).
 
 The extract and its report appear under `artifacts/extraction/SUB-2026-0001/` in the MinIO console
 (<http://localhost:9001>). Logs and traces appear under `telemetry/otel/` within a few seconds.
@@ -50,7 +50,7 @@ make help
 | To change | Edit |
 |---|---|
 | The agent | `src/fleetuw/agents/intake.py` |
-| What intake tells Claude | `config/prompts/*.md`, then `make extraction-eval` ([runbook](docs/runbook.md#evaluate)) |
-| Which model each step uses | `config/models.yaml` |
+| What intake tells the LLM | `config/prompts/*.md`, then `make extraction-eval` ([runbook](docs/runbook.md#evaluate)) |
+| Which model each step uses | `config/models.yaml` (LiteLLM model strings) |
 | Which adapter backs a port | `src/fleetuw/config/wiring.py` |
 | ACORD editions and field maps | `config/acord/` |

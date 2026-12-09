@@ -3,7 +3,7 @@
 Cheapest method first:
 1. the AcroForm ``Form_EditionIdentifier_A`` value (fillable PDFs; confidence 1.0);
 2. a printed ``ACORD nnn (YYYY/MM)`` footer in the text layer (flattened; 0.95);
-3. Claude Haiku (``classify`` tier) on the page-1 header and footer crops (scans; 0.8).
+3. The LLM (``classify`` tier) on the page-1 header and footer crops (scans; 0.8).
 
 The result's ``edition`` is ``None`` when nothing matches a registered edition; the intake
 agent then raises ``DQ_UNKNOWN_FORM_EDITION``.
@@ -128,7 +128,7 @@ class AcordFormIdentifier:
                 }
             ],
             max_tokens=tier.max_tokens,
-            effort=tier.effort,
+            tier="classify",
             idempotency_key=key,
         )
         result = await self._llm.parse(request, IdentifiedForm)

@@ -1,12 +1,13 @@
-"""Fakes for LLM tests: a canned Messages API over httpx2.MockTransport, and test models."""
+"""Fakes for LLM tests: a canned ``litellm.acompletion`` and test models (no network)."""
 
-import json
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import Any
 
-import httpx2
-from anthropic import AsyncAnthropicFoundry
+import litellm
 from pydantic import BaseModel
+
+QWEN = "qwen3-vl-8b-thinking"
+QWEN_OLLAMA = "ollama_chat/qwen3-vl:8b-thinking"
 
 
 class Answer(BaseModel):
@@ -14,51 +15,53 @@ class Answer(BaseModel):
     population: int
 
 
-def message(
+def response(
     text: str,
     *,
-    stop_reason: str = "end_turn",
-    usage: dict[str, int] | None = None,
-    stop_details: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    body: dict[str, Any] = {
-        "id": "msg_test",
-        "type": "message",
-        "role": "assistant",
-        "model": "claude-sonnet-5-5",
-        "content": [{"type": "text", "text": text}] if text else [],
-        "stop_reason": stop_reason,
-        "stop_sequence": None,
-        "usage": usage
-        or {
-            "input_tokens": 100,
-            "output_tokens": 20,
-            "cache_read_input_tokens": 0,
-            "cache_creation_input_tokens": 50,
-        },
-    }
-    if stop_details is not None:
-        body["stop_details"] = stop_details
-    return body
-
-
-Handler = Callable[[dict[str, Any], httpx2.Request], httpx2.Response]
-
-
-def foundry_client(handler: Handler, *, seen: list[dict[str, Any]] | None = None) -> Any:
-    """An ``AsyncAnthropicFoundry`` whose HTTP calls go to ``handler`` (no network)."""
-
-    def _transport(request: httpx2.Request) -> httpx2.Response:
-        body = json.loads(request.content)
-        if seen is not None:
-            seen.append({"body": body, "headers": dict(request.headers), "url": str(request.url)})
-        return handler(body, request)
-
-    http = httpx2.AsyncClient(transport=httpx2.MockTransport(_transport))
-    return AsyncAnthropicFoundry(
-        resource="acme-test", api_key="fk-test", http_client=http, max_retries=0
+    finish_reason: str = "stop",
+    reasoning: str | None = None,
+    usage: dict[str, Any] | None = None,
+) -> litellm.ModelResponse:
+    """A chat completion as LiteLLM returns it."""
+    message: dict[str, Any] = {"role": "assistant", "content": text}
+    if reasoning is not None:
+        message["reasoning_content"] = reasoning
+    return litellm.ModelResponse(
+        model=QWEN_OLLAMA,
+        choices=[{"index": 0, "finish_reason": finish_reason, "message": message}],
+        usage=usage or {"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120},
     )
 
 
+Handler = Callable[[dict[str, Any]], litellm.ModelResponse]
+Completion = Callable[..., Awaitable[litellm.ModelResponse]]
+
+
+def fake_completion(handler: Handler, *, seen: list[dict[str, Any]] | None = None) -> Completion:
+    """Stands in for ``litellm.acompletion``: records the kwargs, answers via ``handler``."""
+
+    async def acompletion(**kwargs: Any) -> litellm.ModelResponse:
+        if seen is not None:
+            seen.append(kwargs)
+        return handler(kwargs)
+
+    return acompletion
+
+
 def ok(text: str, **kw: Any) -> Handler:
-    return lambda _body, _req: httpx2.Response(200, json=message(text, **kw))
+    return lambda _kwargs: response(text, **kw)
+
+
+def raises(error: Exception) -> Handler:
+    def handler(_kwargs: dict[str, Any]) -> litellm.ModelResponse:
+        raise error
+
+    return handler
+
+
+def user_text(kwargs: dict[str, Any]) -> str:
+    """The text of the (single) user message the adapter sent."""
+    content = next(m["content"] for m in kwargs["messages"] if m["role"] == "user")
+    if isinstance(content, str):
+        return content
+    return "".join(b["text"] for b in content if b["type"] == "text")

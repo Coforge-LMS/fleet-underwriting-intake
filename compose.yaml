@@ -19,18 +19,11 @@ x-app-env: &app-env
   MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:?set in .env}
   MINIO_WEBHOOK_TOKEN: ${MINIO_WEBHOOK_TOKEN:?set in .env}
   OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
-  # Adapter profile (src/fleetuw/config/wiring.py) and Claude on Microsoft Foundry (ADR-009).
+  # Adapter profile (src/fleetuw/config/wiring.py) and the LLM through LiteLLM (ADR-016).
   ADAPTERS_PROFILE: ${ADAPTERS_PROFILE:-local}
-  LLM_BACKEND: ${LLM_BACKEND:-foundry}
-  ANTHROPIC_FOUNDRY_API_KEY: ${ANTHROPIC_FOUNDRY_API_KEY:-}
-  ANTHROPIC_FOUNDRY_RESOURCE: ${ANTHROPIC_FOUNDRY_RESOURCE:-}
-  ANTHROPIC_FOUNDRY_HAIKU_RESOURCE: ${ANTHROPIC_FOUNDRY_HAIKU_RESOURCE:-}
-  ANTHROPIC_FOUNDRY_HAIKU_API_KEY: ${ANTHROPIC_FOUNDRY_HAIKU_API_KEY:-}
-  ANTHROPIC_FOUNDRY_SONNET_RESOURCE: ${ANTHROPIC_FOUNDRY_SONNET_RESOURCE:-}
-  ANTHROPIC_FOUNDRY_SONNET_API_KEY: ${ANTHROPIC_FOUNDRY_SONNET_API_KEY:-}
-  ANTHROPIC_FOUNDRY_OPUS_RESOURCE: ${ANTHROPIC_FOUNDRY_OPUS_RESOURCE:-}
-  ANTHROPIC_FOUNDRY_OPUS_API_KEY: ${ANTHROPIC_FOUNDRY_OPUS_API_KEY:-}
-  ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+  LLM_API_BASE: ${LLM_API_BASE:-http://host.docker.internal:11434}
+  LLM_API_KEY: ${LLM_API_KEY:-}
+  LLM_TIMEOUT_S: ${LLM_TIMEOUT_S:-600}
   MAX_EVAL_USD: ${MAX_EVAL_USD:-5}
 
 x-after-buckets: &after-buckets
@@ -47,6 +40,8 @@ x-tool: &tool
   image: fleetuw/tools:${FLEETUW_TAG:-local}
   restart: "no"
   environment: *app-env
+  # Ollama runs on the host (ADR-016); this name also resolves on Linux Docker.
+  extra_hosts: ["host.docker.internal:host-gateway"]
 
 services:
   # ── infra ──────────────────────────────────────────────────────────────────────────────────
@@ -123,6 +118,7 @@ services:
       OTEL_SERVICE_NAME: api
     depends_on: *after-buckets
     ports: ["127.0.0.1:${API_HOST_PORT:-8100}:8000"]
+    extra_hosts: ["host.docker.internal:host-gateway"]
 
   # ── tools (one-shot jobs) ──────────────────────────────────────────────────────────────────
   # Licensed blanks → ./.cache/acord (the only copy; never in MinIO or images, ADR-006).

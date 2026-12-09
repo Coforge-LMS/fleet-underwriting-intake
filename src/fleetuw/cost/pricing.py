@@ -4,7 +4,7 @@ LLM prices are USD per million tokens (MTok). A call's cost is::
 
     input x in + output x out + cache_read x read + cache_write x write(ttl)
 
-Models with a long-context tier (Claude Haiku 5.5 above 100K prompt tokens) switch their
+Models with a long-context tier (e.g. above 100K prompt tokens) switch their
 input and output rates when the *whole* prompt (uncached + cache read + cache write) exceeds
 the threshold. Results are rounded half-up to 6 decimal places (micro-dollars), the precision
 of ``contracts.cost.Usd``.

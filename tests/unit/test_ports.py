@@ -30,7 +30,7 @@ class _Answer(BaseModel):
 
 def test_llm_parsed_is_generic_over_the_output_model() -> None:
     ok = LlmParsed[_Answer].model_validate(
-        {"value": {"n": 3}, "model": "claude-sonnet-5-5", "usage": Usage()}
+        {"value": {"n": 3}, "model": "big-model", "usage": Usage()}
     )
     assert ok.value == _Answer(n=3)
     with pytest.raises(ValidationError):

@@ -173,7 +173,7 @@ class LlmFormExtractor:
                 {"role": "user", "content": await acroform.on_pdf_thread(self._content, pdf)}
             ],
             max_tokens=tier.max_tokens,
-            effort=tier.effort,
+            tier=self._tier,
             idempotency_key=idempotency_key,
             redact_pii=not reads_pii,
         )

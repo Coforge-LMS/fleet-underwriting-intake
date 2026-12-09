@@ -44,8 +44,8 @@ def test_idempotency_key_rejects_separator_in_parts() -> None:
 def test_cost_summary_adds_entries() -> None:
     llm = CostEntry(
         kind=CostKind.LLM,
-        provider="anthropic",
-        product="claude-sonnet-5-5",
+        provider="ollama",
+        product="big-model",
         usage=Usage(input_tokens=1000, output_tokens=200, cache_read_input_tokens=500),
         usd=Decimal("0.012345"),
         idempotency_key="SUB-1:intake:acord129",

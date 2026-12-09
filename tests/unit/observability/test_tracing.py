@@ -22,7 +22,7 @@ def _request(key: str = "SUB-7:memo:_") -> LlmRequest:
         system="be brief",
         messages=[{"role": "user", "content": SECRET_PROMPT}],
         max_tokens=64,
-        effort="low",
+        tier="extract_text",
         idempotency_key=key,
     )
 
@@ -45,6 +45,7 @@ async def test_an_llm_call_is_a_genai_span_with_tokens_and_cost(otel: TestTeleme
     assert a["gen_ai.response.finish_reasons"] == ("end_turn",)
     assert a["fleetuw.cost_usd"] == 0.25
     assert a["fleetuw.idempotency_key"] == "SUB-7:memo:_"
+    assert a["fleetuw.llm.tier"] == "extract_text"
     # metadata only: nothing from the prompt or the system text
     assert not any("X1234567" in str(v) or "be brief" in str(v) for v in a.values())
 

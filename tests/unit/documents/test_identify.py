@@ -17,6 +17,7 @@ from fleetuw.seed.generate import World
 from tests.support.acord import registry
 from tests.support.factories import make_settings
 from tests.support.fake_llm import ScriptedLLM, blocks, item_of
+from tests.support.llm import QWEN
 from tests.support.paths import CONFIG
 from tests.support.personas import RIDGELINE
 
@@ -98,8 +99,8 @@ async def test_scanned_asks_the_classifier_with_two_crops(
         assert len(result.cost_entries) == 1
         assert result.cost.llm_usd > 0
     req = llm.requests[0]
-    assert req.model == "claude-haiku-5-5"
-    assert req.effort == "low"
+    assert req.model == QWEN
+    assert req.tier == "classify"
     images = [b for b in blocks(req) if b["type"] == "image"]
     assert len(images) == 2
     assert "ACORD 129 (2009/11)" in (req.system or "")

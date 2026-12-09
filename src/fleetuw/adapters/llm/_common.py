@@ -1,4 +1,4 @@
-"""Output parsing and usage helpers for the Claude adapter."""
+"""Output parsing and usage helpers for the LiteLLM adapter."""
 
 import logging
 from typing import Any
@@ -25,9 +25,18 @@ def parsed_value[T: BaseModel](output: type[T], text: str, stop_reason: str | No
 
 
 def usage_from(raw: Any) -> Usage:
+    """``Usage`` from an OpenAI-style usage block. ``prompt_tokens`` there includes cache
+    reads (``prompt_tokens_details.cached_tokens``), which are split out. Cache writes are
+    reported as given and never subtracted: not every provider counts them in the prompt."""
+    if raw is None:
+        return Usage()
+    details = getattr(raw, "prompt_tokens_details", None)
+    cached = (getattr(details, "cached_tokens", None) or 0) if details else 0
+    created = getattr(raw, "cache_creation_input_tokens", None) or 0
+    prompt = getattr(raw, "prompt_tokens", None) or 0
     return Usage(
-        input_tokens=raw.input_tokens or 0,
-        output_tokens=raw.output_tokens or 0,
-        cache_read_input_tokens=getattr(raw, "cache_read_input_tokens", None) or 0,
-        cache_creation_input_tokens=getattr(raw, "cache_creation_input_tokens", None) or 0,
+        input_tokens=max(prompt - cached, 0),
+        output_tokens=getattr(raw, "completion_tokens", None) or 0,
+        cache_read_input_tokens=cached,
+        cache_creation_input_tokens=created,
     )

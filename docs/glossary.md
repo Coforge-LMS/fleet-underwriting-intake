@@ -16,7 +16,7 @@
 | **ACORD 163** | Commercial Auto Driver Information Schedule: a driver list beyond what the 127 holds |
 | **Form edition** | The version date printed on an ACORD form, e.g. `ACORD 125 (2016/03)`. Field layouts differ between editions, so there is one field map per edition |
 | **AcroForm / fillable PDF** | A PDF with named form fields. Values are read directly, with no OCR or LLM |
-| **Flattened / scanned PDF** | A filled form printed to PDF (text, no fields) or scanned to images. Needs Claude to extract |
+| **Flattened / scanned PDF** | A filled form printed to PDF (text, no fields) or scanned to images. Needs the LLM to extract |
 | **Loss run** | A prior carrier's claim history report. Intake recognises and skips it |
 | **CDL / Endorsements / Restrictions** | Commercial driver's licence / added privileges (hazmat, passenger, tanker) / limits (corrective lenses, no air brakes) |
 | **USDOT / MC number** | Federal carrier ID / interstate for-hire operating authority |
@@ -34,7 +34,7 @@
 | **Extraction path** | How a document was read: `acroform`, `text_llm`, `vision_llm`, or `xlsx` for the driver schedule |
 | **Provenance** | Per-field record of the document, path and confidence a value came from |
 | **DQ flag** | A data-quality flag in the report, e.g. `DQ_VEHICLE_COUNT_MISMATCH` |
-| **Model tier** | A named Claude task in `config/models.yaml` (`classify`, `extract_text`, `extract_vision`) |
+| **Model tier** | A named LLM task in `config/models.yaml` (`classify`, `extract_text`, `extract_vision`) |
 | **Port / Adapter** | The interface the code depends on / a pluggable implementation, chosen per adapter profile (`test`, `local`) in `fleetuw.config.wiring` |
 | **OTel span / trace** | A timed unit of work / the span tree of one intake run |
 | **Compose profile** | A named group of Docker Compose services (`infra`, `observability`, `app`, `tools`) |

@@ -24,6 +24,7 @@ from fleetuw.seed.generate import World
 from tests.support.acord import registry
 from tests.support.factories import make_settings
 from tests.support.fake_llm import ScriptedLLM, acord_answers, blocks, perfect_reader
+from tests.support.llm import QWEN
 from tests.support.paths import CONFIG
 from tests.support.personas import RIDGELINE
 
@@ -132,9 +133,8 @@ async def test_llm_paths_decode_through_the_map(
     by_form = {r.idempotency_key.split(":")[2].split("_")[0].removesuffix(".pdf.extract"): r
                for r in llm.requests}  # fmt: skip
     for req in llm.requests:
-        assert req.model == "claude-sonnet-5-5"
-        assert req.effort == "medium"
-        assert req.cache_system
+        assert req.model == QWEN
+        assert req.tier == f"extract_{mode.value}"
         kinds = {b["type"] for b in blocks(req)}
         assert kinds == ({"text"} if mode is LlmMode.TEXT else {"document", "text"})
     assert by_form["acord127"].redact_pii is False  # drivers' DOB and licence are targets

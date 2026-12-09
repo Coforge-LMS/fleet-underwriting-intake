@@ -3,10 +3,10 @@
 import json
 from typing import get_args
 
-import anthropic
 import pytest
 from pydantic import BaseModel
 
+from fleetuw.adapters.llm.litellm_llm import strict_schema
 from fleetuw.documents.fieldmap import read_values
 from fleetuw.documents.llm_schema import (
     ITEM_NUMBER,
@@ -38,12 +38,15 @@ def test_round_trip_reproduces_the_acroform_read(
 
 def test_every_property_is_required_and_has_no_nulls(maps: AcordMaps) -> None:
     for form, edition in [("125", "2016/03"), ("127", "2015/12"), ("129", "2009/11")]:
-        schema = output_model_for(maps.map_for(form, edition)).model_json_schema()
+        model = output_model_for(maps.map_for(form, edition))
+        schema = model.model_json_schema()
         text = json.dumps(schema)
         assert '"null"' not in text
         assert "anyOf" not in text
         assert set(schema["required"]) == set(schema["properties"])
-        anthropic.transform_schema(schema)  # accepted by the SDK's strict transform
+        strict = json.dumps(strict_schema(model))  # what constrained decoding receives
+        assert "$ref" not in strict
+        assert '"additionalProperties": true' not in strict
 
 
 def test_properties_are_named_after_paths_and_describe_the_format(maps: AcordMaps) -> None:

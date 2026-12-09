@@ -109,7 +109,7 @@ def _bridge_logs(logger_provider: LoggerProvider) -> None:
 
 
 def _instrument_libraries() -> None:
-    """httpx client spans (Foundry / Anthropic calls). Idempotent."""
+    """httpx client spans (outbound HTTP, LLM calls included). Idempotent."""
     global _instrumented
     if _instrumented:
         return
