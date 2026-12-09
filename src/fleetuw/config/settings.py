@@ -36,23 +36,14 @@ class Settings(BaseSettings):
     # Which adapters back the ports (fleetuw.config.wiring): in-memory and no LLM, or live.
     adapters_profile: Literal["test", "local"] = "local"
 
-    # ── LLM (ADR-005, ADR-009). Claude on Microsoft Foundry by default. ──
-    llm_backend: Literal["foundry", "anthropic"] = "foundry"
-    anthropic_foundry_api_key: SecretStr | None = None
-    # Foundry resource name (https://<resource>.services.ai.azure.com/anthropic/), or a full
-    # base URL when the endpoint is custom.
-    anthropic_foundry_resource: str | None = None
-    anthropic_foundry_base_url: str | None = None
-    # Per model family, when Haiku / Sonnet / Opus are deployed on different Foundry resources
-    # (each with its own key). Unset values fall back to the shared ones above.
-    anthropic_foundry_haiku_resource: str | None = None
-    anthropic_foundry_haiku_api_key: SecretStr | None = None
-    anthropic_foundry_sonnet_resource: str | None = None
-    anthropic_foundry_sonnet_api_key: SecretStr | None = None
-    anthropic_foundry_opus_resource: str | None = None
-    anthropic_foundry_opus_api_key: SecretStr | None = None
-    # First-party Claude API, used only when llm_backend=anthropic.
-    anthropic_api_key: SecretStr | None = None
+    # ── LLM (ADR-005, ADR-016), through LiteLLM. The model per tier is in models_file. ──
+    # Server base URL (Ollama: http://localhost:11434 from the host, host.docker.internal from
+    # compose). Unset: LiteLLM's default for the provider.
+    llm_api_base: str | None = None
+    # Not needed for a local Ollama.
+    llm_api_key: SecretStr | None = None
+    # A thinking model reading several page images on a laptop takes minutes.
+    llm_timeout_s: float = 600
     models_file: Path = Path("config/models.yaml")
     pricing_file: Path = Path("config/pricing.yaml")
     # Spend cap (USD) for the live extraction eval.

@@ -6,7 +6,6 @@ All paths end in the same ``read_values`` over the same field map, so a date or 
 normalised identically whichever way it was read.
 """
 
-import base64
 import logging
 from enum import StrEnum
 from typing import Any, Final
@@ -16,6 +15,7 @@ from fleetuw.contracts.cost import CostEntry, CostSummary
 from fleetuw.documents import acroform
 from fleetuw.documents.extraction import completeness, flat_values, to_read_result
 from fleetuw.documents.fieldmap import FieldMap, ReadResult, read_values
+from fleetuw.documents.identify import PAGE_TOKENS, page_pngs, png_block
 from fleetuw.documents.inventory import FieldInventory
 from fleetuw.documents.llm_schema import output_model_for, to_acro_fields
 from fleetuw.documents.package import AcordMaps
@@ -141,12 +141,8 @@ class LlmFormExtractor:
 
     def _content(self, pdf: bytes) -> list[dict[str, Any]]:
         if self._mode is LlmMode.VISION:
-            data = base64.standard_b64encode(pdf).decode()
-            source = {"type": "base64", "media_type": "application/pdf", "data": data}
-            return [
-                {"type": "document", "source": source},
-                {"type": "text", "text": self._ask},
-            ]
+            images = [png_block(png) for png in page_pngs(pdf)]
+            return [*images, {"type": "text", "text": self._ask}]
         pages = sorted_page_text(pdf)
         if not any(p.strip() for p in pages):
             raise ExtractionFailedError("no text layer")
@@ -155,6 +151,17 @@ class LlmFormExtractor:
             for i, text in enumerate(pages, start=1)
         ]
         return [*blocks, {"type": "text", "text": self._ask}]
+
+    @staticmethod
+    def _check_fits(content: list[dict[str, Any]], window: int | None, max_tokens: int) -> None:
+        """Fail a read whose page images cannot fit the context: Ollama would silently drop the
+        start of the prompt (the system prompt included) and still answer."""
+        pages = sum(1 for b in content if b["type"] == "image")
+        if window and pages * PAGE_TOKENS > window - max_tokens:
+            raise ExtractionFailedError(
+                f"{pages} pages (~{pages * PAGE_TOKENS} tokens) do not fit the {window}-token "
+                f"context with {max_tokens} reserved for the answer"
+            )
 
     async def extract(
         self, pdf: bytes, *, form: AcordFormSpec, variant: PdfVariant, idempotency_key: str
@@ -166,14 +173,14 @@ class LlmFormExtractor:
             e.path and e.path.endswith(PII_TARGETS)
             for e in [*fmap.entries, *(e for g in fmap.groups for e in g.entries)]
         )
+        content = await acroform.on_pdf_thread(self._content, pdf)
+        self._check_fits(content, tier.context_window, tier.max_tokens)
         request = LlmRequest(
             model=tier.model,
             system=self._system.format(form=form.form, title=form.title, edition=form.edition),
-            messages=[
-                {"role": "user", "content": await acroform.on_pdf_thread(self._content, pdf)}
-            ],
+            messages=[{"role": "user", "content": content}],
             max_tokens=tier.max_tokens,
-            effort=tier.effort,
+            tier=self._tier,
             idempotency_key=idempotency_key,
             redact_pii=not reads_pii,
         )

@@ -13,7 +13,7 @@ for each. That only holds if something enforces it.
      `contracts`.
    - `domain`, `contracts`, `ports`, `documents`, `agents` and `api` never reach
      `fleetuw.adapters`, directly or through another module.
-   - `minio` and `anthropic` are imported only by adapters.
+   - `minio`, `litellm` and `openai` are imported only by adapters.
    - An exception is an `ignore_imports` line. An ignore that no longer matches an import fails
      the lint, so the list cannot go stale.
 2. **Wiring is plain code.** `fleetuw.config.wiring.build` constructs one adapter (plus

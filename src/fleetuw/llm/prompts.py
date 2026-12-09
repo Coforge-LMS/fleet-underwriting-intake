@@ -1,4 +1,4 @@
-"""The prompts agents send to Claude: one Markdown file each in ``config/prompts``."""
+"""The prompts agents send to the LLM: one Markdown file each in ``config/prompts``."""
 
 from fleetuw.config.settings import Settings
 

@@ -3,13 +3,12 @@
 Cheapest method first:
 1. the AcroForm ``Form_EditionIdentifier_A`` value (fillable PDFs; confidence 1.0);
 2. a printed ``ACORD nnn (YYYY/MM)`` footer in the text layer (flattened; 0.95);
-3. Claude Haiku (``classify`` tier) on the page-1 header and footer crops (scans; 0.8).
+3. The LLM (``classify`` tier) on the page-1 header and footer crops (scans; 0.8).
 
 The result's ``edition`` is ``None`` when nothing matches a registered edition; the intake
 agent then raises ``DQ_UNKNOWN_FORM_EDITION``.
 """
 
-import base64
 import hashlib
 import logging
 
@@ -24,6 +23,7 @@ from fleetuw.documents.identify import (
     from_printed_text,
     header_footer_png,
     mentions_acord,
+    png_block,
 )
 from fleetuw.domain.acord import AcordFormRegistry, AcordFormSpec, FormEdition
 from fleetuw.llm.models import ModelsConfig
@@ -104,17 +104,7 @@ class AcordFormIdentifier:
         assert self._llm is not None  # noqa: S101 - checked by the caller
         tier = self._models.tier("classify")
         key = idempotency_key or f"adhoc:identify:{hashlib.sha256(pdf).hexdigest()[:16]}"
-        images = [
-            {
-                "type": "image",
-                "source": {
-                    "type": "base64",
-                    "media_type": "image/png",
-                    "data": base64.standard_b64encode(png).decode(),
-                },
-            }
-            for png in await acroform.on_pdf_thread(header_footer_png, pdf)
-        ]
+        images = [png_block(png) for png in await acroform.on_pdf_thread(header_footer_png, pdf)]
         request = LlmRequest(
             model=tier.model,
             system=self._system,
@@ -128,7 +118,7 @@ class AcordFormIdentifier:
                 }
             ],
             max_tokens=tier.max_tokens,
-            effort=tier.effort,
+            tier="classify",
             idempotency_key=key,
         )
         result = await self._llm.parse(request, IdentifiedForm)

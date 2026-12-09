@@ -1,17 +1,17 @@
 """Composition root: the adapter behind each port, for ``ADAPTERS_PROFILE``.
 
-- ``test``: an in-memory store and no LLM, so nothing can reach Claude (non-fillable PDFs
+- ``test``: an in-memory store and no LLM, so nothing can reach a model (non-fillable PDFs
   come back as failed extractions). Tests pass their own ``store`` / ``llm``.
-- ``local`` (compose, the extraction eval): MinIO, and live Claude (Microsoft Foundry by
-  default, ADR-009) behind PII redaction, metering and tracing.
+- ``local`` (compose, the extraction eval): MinIO, and the live LLM through LiteLLM (Qwen3-VL
+  on Ollama, ADR-016) behind PII redaction, metering and tracing.
 """
 
 from dataclasses import dataclass
 
 from fleetuw.adapters.documents.extractors import VariantDispatchExtractor
 from fleetuw.adapters.documents.form_identifier import AcordFormIdentifier
-from fleetuw.adapters.llm.anthropic import ClaudeLLM
 from fleetuw.adapters.llm.decorators import MeteredLLM, PiiRedactingLLM
+from fleetuw.adapters.llm.litellm_llm import LiteLLM
 from fleetuw.adapters.memory import InMemoryObjectStore
 from fleetuw.adapters.storage.s3_minio import MinioObjectStore
 from fleetuw.config.settings import Settings
@@ -30,7 +30,7 @@ def llm_provider(settings: Settings) -> LLMProvider | None:
     """``None`` in the ``test`` profile. Tracing is outermost, so its spans see the cost."""
     if settings.adapters_profile == "test":
         return None
-    return TracedLLM(MeteredLLM(PiiRedactingLLM(ClaudeLLM(settings)), settings))
+    return TracedLLM(MeteredLLM(PiiRedactingLLM(LiteLLM(settings)), settings))
 
 
 @dataclass(frozen=True)

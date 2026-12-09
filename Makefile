@@ -57,7 +57,7 @@ inbox-drop: .env ## Render a generated package into submissions-inbox (runs inta
 acord-inventory: ## Regenerate contracts/acord/*_fields.json from the cached blanks (host)
 	$(UV) run fleetuw acord inventory
 
-extraction-eval: ## Score live Claude extraction on the licensed blanks, capped by MAX_EVAL_USD; writes docs/extraction-accuracy.md (host)
+extraction-eval: ## Score live LLM extraction on the licensed blanks, capped by MAX_EVAL_USD; writes docs/extraction-accuracy.md (host)
 	$(UV) run fleetuw extraction eval --check
 
 # ── tests ─────────────────────────────────────────────────────────────────────────────────────

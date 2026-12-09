@@ -9,7 +9,7 @@ from fleetuw.ports import LLMProvider, ObjectStore
 from fleetuw.ports.llm import LlmRequest
 from fleetuw.ports.storage import ObjectIntegrityError, ObjectNotFoundError, get_model, put_model
 from tests.support.factories import SHA
-from tests.support.llm import Answer
+from tests.support.llm import QWEN, Answer
 
 
 class ObjectStoreContract:
@@ -78,11 +78,10 @@ LLM_TEXT = "Ridgeline Freight is a clean intermediate-radius risk."
 
 def _llm_request(item: str) -> LlmRequest:
     return LlmRequest(
-        model="claude-sonnet-5-5",
+        model=QWEN,
         system="You extract facts.",
         messages=[{"role": "user", "content": f"question {item}"}],
         max_tokens=256,
-        effort="low",
         idempotency_key=f"SUB-2026-0001:contract:{item}",
     )
 
@@ -103,7 +102,7 @@ class LLMProviderContract:
         assert result.value == LLM_ANSWER
         assert isinstance(result.value, Answer)
         assert result.usage.input_tokens > 0
-        assert result.model == "claude-sonnet-5-5"
+        assert result.model == QWEN
 
     async def test_complete_returns_text(self, llm: LLMProvider) -> None:
         result = await llm.complete(LLM_TEXT_REQ)

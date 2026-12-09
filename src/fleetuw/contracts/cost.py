@@ -17,7 +17,7 @@ class CostKind(StrEnum):
 
 
 class Usage(BaseModel):
-    """Token usage as reported by the Anthropic Messages API."""
+    """Token usage of one LLM call. ``input_tokens`` excludes cache reads and writes."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 

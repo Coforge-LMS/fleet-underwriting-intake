@@ -1,12 +1,14 @@
-"""LLMProvider: Claude calls behind a port (the live Anthropic adapter, or a fake in tests)."""
+"""LLMProvider: LLM calls behind a port (the live LiteLLM adapter, or a fake in tests).
 
-from typing import Any, Literal, Protocol, runtime_checkable
+Message content uses provider-neutral blocks: ``text`` and base64 ``image``. The adapter
+translates them for the provider.
+"""
+
+from typing import Any, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from fleetuw.contracts.cost import CostEntry, Usage
-
-Effort = Literal["low", "medium", "high", "xhigh", "max"]
 
 
 class LlmRequest(BaseModel):
@@ -16,8 +18,11 @@ class LlmRequest(BaseModel):
     system: str | None = None
     messages: list[dict[str, Any]] = Field(min_length=1)
     max_tokens: int = Field(ge=1)
-    effort: Effort | None = None
-    cache_system: bool = True
+    tier: str | None = Field(
+        default=None,
+        description="The models.yaml tier that picks the deployment and context window; "
+        "without it the first tier running ``model`` does",
+    )
     idempotency_key: str = Field(description="Names the call in its trace span and cost entry")
     redact_pii: bool = Field(
         default=True,

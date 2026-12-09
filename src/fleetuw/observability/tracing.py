@@ -63,8 +63,8 @@ class TracedLLM:
             "fleetuw.llm.redact_pii": request.redact_pii,
             "fleetuw.idempotency_key": request.idempotency_key,
         }
-        if request.effort:
-            attrs["fleetuw.llm.effort"] = request.effort
+        if request.tier:
+            attrs["fleetuw.llm.tier"] = request.tier
         attrs.update({f"fleetuw.llm.{k}": v for k, v in extra.items()})
         with span(f"chat {request.model}", **attrs) as s:
             yield s

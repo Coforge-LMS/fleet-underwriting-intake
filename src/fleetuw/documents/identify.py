@@ -7,7 +7,8 @@
   on ACORD layouts, none of the applicant's PII.
 """
 
-from typing import Final
+import base64
+from typing import Any, Final
 
 import pymupdf
 
@@ -19,6 +20,10 @@ EDITION_FIELD: Final = "Form_EditionIdentifier_A"
 HEADER_BAND: Final = 0.12  # top share of page 1
 FOOTER_BAND: Final = 0.07  # bottom share of page 1
 CROP_DPI: Final = 150
+# Whole pages for the vision path: about 2100 Qwen3-VL tokens per letter page at 150 dpi.
+PAGE_DPI: Final = 150
+# Upper estimate of the vision tokens one letter page costs at PAGE_DPI (measured ~2100).
+PAGE_TOKENS: Final = 2300
 
 
 def detect_variant(pdf: PdfFacts) -> PdfVariant:
@@ -62,3 +67,18 @@ def header_footer_png(pdf: bytes, *, dpi: int = CROP_DPI) -> list[bytes]:
         return [bytes(page.get_pixmap(dpi=dpi, clip=b).tobytes("png")) for b in bands]
     finally:
         doc.close()
+
+
+def page_pngs(pdf: bytes, *, dpi: int = PAGE_DPI) -> list[bytes]:
+    """One PNG per page, in order (vision models read images, not PDFs)."""
+    doc = pymupdf.open(stream=pdf, filetype="pdf")
+    try:
+        return [bytes(doc[i].get_pixmap(dpi=dpi).tobytes("png")) for i in range(doc.page_count)]
+    finally:
+        doc.close()
+
+
+def png_block(png: bytes) -> dict[str, Any]:
+    """An LLM ``image`` content block for one PNG."""
+    data = base64.standard_b64encode(png).decode()
+    return {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": data}}

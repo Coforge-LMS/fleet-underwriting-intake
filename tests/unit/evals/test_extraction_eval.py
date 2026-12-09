@@ -111,7 +111,7 @@ def test_live_stack_is_the_bound_llm_behind_a_spend_cap() -> None:
     while node is not None:
         chain.append(type(node).__name__)
         node = getattr(node, "inner", None)
-    assert chain == ["BudgetLLM", "TracedLLM", "MeteredLLM", "PiiRedactingLLM", "ClaudeLLM"]
+    assert chain == ["BudgetLLM", "TracedLLM", "MeteredLLM", "PiiRedactingLLM", "LiteLLM"]
 
 
 async def test_the_spend_cap_keeps_the_documents_already_scored(

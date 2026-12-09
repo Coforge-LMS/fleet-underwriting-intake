@@ -3,10 +3,8 @@
 from decimal import Decimal
 from typing import Any
 
-import httpx2
 import pytest
 
-from fleetuw.adapters.llm.anthropic import ClaudeLLM
 from fleetuw.adapters.llm.decorators import (
     REDACTED,
     BudgetExceededError,
@@ -16,16 +14,28 @@ from fleetuw.adapters.llm.decorators import (
     redact_messages,
     redact_text,
 )
+from fleetuw.adapters.llm.litellm_llm import LiteLLM
 from fleetuw.contracts.cost import CostKind
-from fleetuw.cost.pricing import Pricing
+from fleetuw.cost.pricing import ModelPrice, Pricing
 from fleetuw.ports import LLMProvider
 from fleetuw.ports.llm import LlmRequest
 from tests.support.factories import make_settings
 from tests.support.fake_llm import ScriptedLLM
-from tests.support.llm import Answer, foundry_client, message, ok
-from tests.support.paths import CONFIG
+from tests.support.llm import QWEN, Answer, fake_completion, ok
 
-PRICING = Pricing.from_yaml(CONFIG / "pricing.yaml")
+# Local Qwen is free; a priced model shows the metering arithmetic.
+_FREE = Decimal(0)
+PRICING = Pricing(
+    models={
+        QWEN: ModelPrice(
+            input=Decimal(2),
+            output=Decimal(10),
+            cache_read=_FREE,
+            cache_write_5m=_FREE,
+            cache_write_1h=_FREE,
+        )
+    }
+)
 
 
 def test_labelled_dob_licence_and_ssn_are_masked() -> None:
@@ -65,12 +75,12 @@ def test_image_and_document_blocks_pass_through() -> None:
 
 
 def _llm(seen: list[dict[str, Any]], text: str = '{"city": "C", "population": 1}') -> LLMProvider:
-    return ClaudeLLM(make_settings(), client=foundry_client(ok(text), seen=seen))
+    return LiteLLM(make_settings(), acompletion=fake_completion(ok(text), seen=seen))
 
 
 def _req(redact: bool) -> LlmRequest:
     return LlmRequest(
-        model="claude-sonnet-5-5",
+        model=QWEN,
         messages=[{"role": "user", "content": "DOB: 04/12/1981"}],
         max_tokens=10,
         redact_pii=redact,
@@ -83,9 +93,9 @@ async def test_redactor_applies_only_when_requested() -> None:
     llm = PiiRedactingLLM(_llm(seen))
     await llm.complete(_req(True))
     await llm.parse(_req(False), Answer)
-    assert seen[0]["body"]["messages"][0]["content"] == f"DOB: {REDACTED}"
-    assert seen[1]["body"]["messages"][0]["content"] == "DOB: 04/12/1981"
-    assert llm.provider == "foundry"
+    assert seen[0]["messages"][-1]["content"] == f"DOB: {REDACTED}"
+    assert seen[1]["messages"][-1]["content"] == "DOB: 04/12/1981"
+    assert llm.provider == "ollama"
 
 
 async def test_metering_attaches_a_priced_cost_entry() -> None:
@@ -93,20 +103,18 @@ async def test_metering_attaches_a_priced_cost_entry() -> None:
     result = await llm.parse(_req(False), Answer)
     assert result.cost is not None
     assert result.cost.kind is CostKind.LLM
-    assert result.cost.provider == "foundry"
-    assert result.cost.product == "claude-sonnet-5-5"
+    assert result.cost.provider == "ollama"
+    assert result.cost.product == QWEN
     assert result.cost.idempotency_key == "SUB-2026-0003:intake:acord127.extract"
-    # 100 in x $2 + 20 out x $10 + 50 cache write x $2.50 per MTok
-    assert result.cost.usd == Decimal("0.000525")
+    # 100 in x $2 + 20 out x $10 per MTok
+    assert result.cost.usd == Decimal("0.000400")
     text = await llm.complete(_req(False))
     assert text.cost is not None
 
 
 async def test_refusals_are_still_billed() -> None:
-    def handler(_b: dict[str, Any], _r: httpx2.Request) -> httpx2.Response:
-        return httpx2.Response(200, json=message("", stop_reason="refusal"))
-
-    llm = MeteredLLM(ClaudeLLM(make_settings(), client=foundry_client(handler)), pricing=PRICING)
+    refusal = fake_completion(ok("", finish_reason="content_filter"))
+    llm = MeteredLLM(LiteLLM(make_settings(), acompletion=refusal), pricing=PRICING)
     result = await llm.parse(_req(False), Answer)
     assert result.value is None
     assert result.cost is not None
@@ -116,7 +124,7 @@ async def test_refusals_are_still_billed() -> None:
 async def test_budget_refuses_the_call_after_the_cap_is_reached() -> None:
     inner = ScriptedLLM(lambda _r, _o: None, usd="0.6")
     llm = BudgetLLM(inner, budget_usd=Decimal(1))
-    req = LlmRequest(model="claude-haiku-5-5", messages=[{"role": "user", "content": "hi"}],
+    req = LlmRequest(model=QWEN, messages=[{"role": "user", "content": "hi"}],
                      max_tokens=8, idempotency_key="SUB-1:eval:a")  # fmt: skip
     await llm.complete(req)  # $0.6 spent
     await llm.parse(req, Answer)  # still under: allowed, overshoots to $1.2

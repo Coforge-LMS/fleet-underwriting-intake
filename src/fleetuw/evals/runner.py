@@ -1,6 +1,6 @@
-"""Wire an extraction eval: blanks → renders, live Claude behind a spend cap, the adapters.
+"""Wire an extraction eval: blanks → renders, the live LLM behind a spend cap, the adapters.
 
-Claude is the profile's ``llm_provider`` (``local``: Foundry by default, ADR-009), wrapped in
+The LLM is the profile's ``llm_provider`` (``local``: LiteLLM, ADR-016), wrapped in
 ``BudgetLLM``, which refuses any call once the metered spend reaches ``max_usd``.
 """
 

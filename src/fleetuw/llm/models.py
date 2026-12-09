@@ -1,8 +1,8 @@
-"""Model tiers per task, from ``config/models.yaml`` (ADR-005, ADR-009).
+"""Model tiers per task, from ``config/models.yaml`` (ADR-005, ADR-016).
 
 Agents ask for a *tier* (``classify``, ``extract_text``…), never a model id, so a model swap
-is a config change. ``deployment`` is the name the provider routes on: on Microsoft Foundry
-it is the deployment name, which defaults to the model id. Pricing is keyed by model id.
+is a config change. ``model`` is the pricing key; ``deployment`` is the LiteLLM model string
+the call is routed on (``ollama_chat/…``, later ``bedrock/…``), defaulting to the model id.
 """
 
 from pathlib import Path
@@ -10,8 +10,6 @@ from typing import Self
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-
-from fleetuw.ports.llm import Effort
 
 
 class ModelsConfigError(LookupError):
@@ -21,10 +19,12 @@ class ModelsConfigError(LookupError):
 class ModelTier(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    model: str = Field(min_length=1, description="Anthropic model id (pricing key)")
-    deployment: str = Field(default="", description="Provider routing name; defaults to model")
-    effort: Effort | None = None
-    max_tokens: int = Field(ge=1)
+    model: str = Field(min_length=1, description="Model id (pricing key)")
+    deployment: str = Field(default="", description="LiteLLM model string; defaults to model")
+    max_tokens: int = Field(ge=1, description="Output budget, reasoning included")
+    context_window: int | None = Field(
+        default=None, ge=1, description="Context to load the model with (Ollama's num_ctx)"
+    )
 
     @model_validator(mode="after")
     def _default_deployment(self) -> Self:
@@ -60,11 +60,12 @@ class ModelsConfig(BaseModel):
                 f"unknown model tier {name!r} (configured: {sorted(self.tiers)})"
             ) from None
 
+    def tier_for_model(self, model: str) -> ModelTier | None:
+        return next((t for t in self.tiers.values() if t.model == model), None)
+
     def deployment_for(self, model: str) -> str:
-        for t in self.tiers.values():
-            if t.model == model:
-                return t.deployment
-        return model
+        tier = self.tier_for_model(model)
+        return tier.deployment if tier else model
 
     def model_for_deployment(self, deployment: str) -> str:
         for t in self.tiers.values():

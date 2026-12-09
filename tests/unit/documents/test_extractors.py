@@ -1,5 +1,6 @@
 """Extractors and the variant cascade, on fake-blank renders with a scripted reader."""
 
+import base64
 from typing import Any
 
 import pytest
@@ -13,17 +14,21 @@ from fleetuw.adapters.documents.extractors import (
 )
 from fleetuw.documents.extraction import completeness, flat_values, to_read_result
 from fleetuw.documents.fieldmap import read_values
+from fleetuw.documents.identify import PAGE_TOKENS
 from fleetuw.documents.package import AcordMaps
+from fleetuw.documents.text import sorted_page_text
 from fleetuw.domain.acord import AcordFormSpec
 from fleetuw.domain.extract import ExtractionPath
+from fleetuw.llm.models import ModelsConfig
 from fleetuw.ports import DocumentExtractor
-from fleetuw.ports.documents import PdfVariant
+from fleetuw.ports.documents import ExtractionFailedError, PdfVariant
 from fleetuw.ports.llm import LlmRequest
 from fleetuw.seed.build import AcordRenderer
 from fleetuw.seed.generate import World
 from tests.support.acord import registry
 from tests.support.factories import make_settings
 from tests.support.fake_llm import ScriptedLLM, acord_answers, blocks, perfect_reader
+from tests.support.llm import QWEN
 from tests.support.paths import CONFIG
 from tests.support.personas import RIDGELINE
 
@@ -132,11 +137,10 @@ async def test_llm_paths_decode_through_the_map(
     by_form = {r.idempotency_key.split(":")[2].split("_")[0].removesuffix(".pdf.extract"): r
                for r in llm.requests}  # fmt: skip
     for req in llm.requests:
-        assert req.model == "claude-sonnet-5-5"
-        assert req.effort == "medium"
-        assert req.cache_system
+        assert req.model == QWEN
+        assert req.tier == f"extract_{mode.value}"
         kinds = {b["type"] for b in blocks(req)}
-        assert kinds == ({"text"} if mode is LlmMode.TEXT else {"document", "text"})
+        assert kinds == ({"text"} if mode is LlmMode.TEXT else {"image", "text"})
     assert by_form["acord127"].redact_pii is False  # drivers' DOB and licence are targets
     assert by_form["acord125"].redact_pii is True
     assert "ACORD 129" in (by_form["acord129"].system or "")
@@ -156,12 +160,53 @@ async def test_text_blocks_carry_the_text_layer(
     assert world.by_id(RIDGELINE).extract.vehicles[0].vin in text
 
 
+async def test_vision_sends_one_png_per_page_and_no_pdf(
+    fake_renderer: AcordRenderer, world: World, answers: dict[Any, Any]
+) -> None:
+    llm = ScriptedLLM(perfect_reader(answers))
+    ex = LlmFormExtractor(SETTINGS, llm_provider=llm, mode=LlmMode.VISION)
+    name, spec, pdf = next(d for d in _docs(fake_renderer, world, PdfVariant.SCANNED))
+    await ex.extract(pdf, form=spec, variant=PdfVariant.SCANNED, idempotency_key=_key(name))
+    sent = blocks(llm.requests[0])
+    images = [b for b in sent if b["type"] == "image"]
+    assert len(images) == len(sorted_page_text(pdf))
+    assert {b["source"]["media_type"] for b in images} == {"image/png"}
+    assert all(base64.b64decode(b["source"]["data"]).startswith(b"\x89PNG") for b in images)
+    assert sent[-1]["type"] == "text"  # the instruction follows the pages
+
+
+async def test_vision_refuses_more_pages_than_the_context_holds(
+    fake_renderer: AcordRenderer, world: World, answers: dict[Any, Any]
+) -> None:
+    # Ollama silently drops the start of an over-long prompt; fail the read instead.
+    tiny = ModelsConfig.model_validate(
+        {
+            "tiers": {
+                "extract_vision": {
+                    "model": QWEN,
+                    "max_tokens": 1000,
+                    "context_window": 1000 + PAGE_TOKENS,
+                }
+            }
+        }
+    )
+    llm = ScriptedLLM(perfect_reader(answers))
+    ex = LlmFormExtractor(SETTINGS, llm_provider=llm, mode=LlmMode.VISION, models=tiny)
+    name, spec, pdf = next(
+        d for d in _docs(fake_renderer, world, PdfVariant.SCANNED)
+        if len(sorted_page_text(d[2])) > 1
+    )  # fmt: skip
+    with pytest.raises(ExtractionFailedError, match="context"):
+        await ex.extract(pdf, form=spec, variant=PdfVariant.SCANNED, idempotency_key=_key(name))
+    assert llm.requests == []
+
+
 # ── cascade ─────────────────────────────────────────────────────────────────────────────
 def _refuse_text(answers: dict[Any, Any]) -> ScriptedLLM:
     perfect = perfect_reader(answers)
 
     def answer(req: LlmRequest, out: type[BaseModel]) -> BaseModel | None:
-        if any(b["type"] == "document" for b in blocks(req)):
+        if any(b["type"] == "image" for b in blocks(req)):
             return perfect(req, out)
         return None
 
@@ -190,7 +235,7 @@ async def test_flattened_escalates_when_text_reads_too_little(
 
     def sparse(req: LlmRequest, out: type[BaseModel]) -> BaseModel:
         full = perfect(req, out)
-        if any(b["type"] == "document" for b in blocks(req)):
+        if any(b["type"] == "image" for b in blocks(req)):
             return full
         return out.model_validate(
             {**full.model_dump(), "vehicles": []}

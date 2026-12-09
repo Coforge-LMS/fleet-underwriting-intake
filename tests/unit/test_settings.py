@@ -1,5 +1,4 @@
 import pytest
-from pydantic import ValidationError
 
 from fleetuw.config.settings import Settings
 
@@ -27,30 +26,31 @@ def test_secrets_are_not_leaked_in_repr(monkeypatch: pytest.MonkeyPatch) -> None
 
 def test_llm_defaults() -> None:
     s = Settings(_env_file=None)
-    assert s.llm_backend == "foundry"
-    assert s.anthropic_foundry_api_key is None
+    assert s.llm_api_key is None
+    assert s.llm_api_base is None
+    assert s.llm_timeout_s == 600
     assert s.models_file.name == "models.yaml"
     assert s.pricing_file.name == "pricing.yaml"
     assert str(s.max_eval_usd) == "5"
 
 
-def test_foundry_key_is_secret(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("ANTHROPIC_FOUNDRY_API_KEY", "fk-very-secret")
-    monkeypatch.setenv("ANTHROPIC_FOUNDRY_RESOURCE", "acme-ai")
+def test_llm_settings_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LLM_API_KEY", "lk-very-secret")
+    monkeypatch.setenv("LLM_API_BASE", "http://host.docker.internal:11434")
+    monkeypatch.setenv("LLM_TIMEOUT_S", "120")
     s = Settings(_env_file=None)
-    assert "fk-very-secret" not in repr(s)
-    assert s.anthropic_foundry_resource == "acme-ai"
-
-
-def test_unknown_llm_backend_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("LLM_BACKEND", "openai")
-    with pytest.raises(ValidationError):
-        Settings(_env_file=None)
+    assert "lk-very-secret" not in repr(s)
+    assert s.llm_api_key is not None
+    assert s.llm_api_key.get_secret_value() == "lk-very-secret"
+    assert s.llm_api_base == "http://host.docker.internal:11434"
+    assert s.llm_timeout_s == 120
 
 
 def test_blank_env_values_mean_unset(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("ANTHROPIC_FOUNDRY_API_KEY", "")
+    monkeypatch.setenv("LLM_API_KEY", "")
+    monkeypatch.setenv("LLM_API_BASE", "")
     monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "")
     s = Settings(_env_file=None)
-    assert s.anthropic_foundry_api_key is None
+    assert s.llm_api_key is None
+    assert s.llm_api_base is None
     assert s.otel_exporter_otlp_endpoint is None

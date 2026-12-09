@@ -1,4 +1,4 @@
-"""``fleetuw extraction eval``: score live Claude extraction against ground truth."""
+"""``fleetuw extraction eval``: score live LLM extraction against ground truth."""
 
 import asyncio
 from pathlib import Path
@@ -39,6 +39,14 @@ def _cases(raw: list[str] | None) -> list[tuple[str, "PdfVariant"]]:
     return with_fillable(out)
 
 
+def _tier_models(settings: Settings) -> str:
+    """The LiteLLM model strings the tiers route to, e.g. ``ollama_chat/qwen3-vl:8b-thinking``."""
+    from fleetuw.llm.models import ModelsConfig
+
+    tiers = ModelsConfig.from_yaml(settings.models_file).tiers.values()
+    return ", ".join(sorted({t.deployment for t in tiers}))
+
+
 def _real_blanks(settings: Settings) -> "Callable[[AcordFormSpec], bytes]":
     from fleetuw.documents.inventory import BlankCache
 
@@ -64,7 +72,7 @@ def extraction_eval(
     ),
     check: Annotated[bool, typer.Option("--check", help="Exit 1 below a threshold")] = False,
 ) -> None:
-    """Score live Claude extraction on the licensed blanks (`make extraction-eval`)."""
+    """Score live LLM extraction on the licensed blanks (`make extraction-eval`)."""
     from decimal import Decimal
 
     from fleetuw.evals.extraction import report_markdown, summarise
@@ -72,7 +80,7 @@ def extraction_eval(
 
     settings = Settings()
     budget = Decimal(str(max_usd)) if max_usd is not None else settings.max_eval_usd
-    typer.echo(f"live Claude ({settings.llm_backend}), spend capped at ${budget}")
+    typer.echo(f"live LLM ({_tier_models(settings)}), spend capped at ${budget}")
     run = asyncio.run(
         run_extraction_eval(settings, _cases(case), blanks=_real_blanks(settings), max_usd=budget)
     )
