@@ -14,11 +14,15 @@
 - Routing: the request's ``tier`` picks the deployment, ``temperature`` and
   ``context_window``. Ollama loads a model with a 4096-token context unless told (and reloads
   it when the size changes); the window is sent as ``num_ctx``.
+- Bedrock (``bedrock/…``, FLEETUW_ENV=aws): the region is ``AWS_REGION``; LiteLLM signs
+  with boto3's default credentials (the ECS task role), so no key is configured.
 - Concurrency: at most ``max_concurrency`` calls are in flight, process-wide. Ollama answers
   one request at a time; without the gate a queued call would spend its timeout waiting.
-- Errors map to ``LlmUnavailableError`` (retry) or ``LlmRequestError`` (do not retry; this
-  includes any non-HTTP error LiteLLM raises, such as an unknown provider prefix). LiteLLM
-  does not retry itself (``num_retries=0``): retries belong to the caller.
+- Errors map to ``LlmUnavailableError`` (transient) or ``LlmRequestError`` (do not retry; this
+  includes any non-HTTP error LiteLLM raises, such as an unknown provider prefix). A transient
+  error other than a timeout is retried here, waiting ``RETRY_DELAYS_S`` between tries, while
+  holding the concurrency slot. A timeout is not retried: it would most likely time out again.
+  LiteLLM's own retries are off (``num_retries=0``).
 """
 
 import asyncio
@@ -46,6 +50,8 @@ from fleetuw.ports.llm import (
 log = logging.getLogger(__name__)
 
 _RETRYABLE_STATUS: Final = frozenset({408, 409, 429})
+# Waits between tries of a transient error: three tries in all.
+RETRY_DELAYS_S: tuple[float, ...] = (2, 8)
 # OpenAI finish_reason → the port's stop_reason vocabulary.
 _STOP: Final = {
     "stop": "end_turn",
@@ -142,19 +148,25 @@ class LiteLLM:
             kwargs["temperature"] = tier.temperature
         if tier and tier.context_window and _provider_of(deployment) == "ollama":
             kwargs["num_ctx"] = tier.context_window
+        if _provider_of(deployment) == "bedrock":
+            # Credentials come from boto3's chain (the ECS task role); only the region is ours.
+            kwargs["aws_region_name"] = s.aws_region
         async with self._gate or contextlib.nullcontext():
             start = time.monotonic()  # the timeout and latency start once a slot is free
-            try:
-                resp = await self._acompletion(**kwargs)
-            except openai.APIConnectionError as e:  # includes timeouts
-                raise LlmUnavailableError(f"LLM connection failed: {e}") from e
-            except openai.OpenAIError as e:
-                status = getattr(e, "status_code", None)
-                if isinstance(status, int) and (status >= 500 or status in _RETRYABLE_STATUS):
-                    raise LlmUnavailableError(f"LLM returned {status}: {e}") from e
-                raise LlmRequestError(f"LLM returned {status}: {e}") from e
-            except Exception as e:  # e.g. ValueError for an unknown provider prefix
-                raise LlmRequestError(f"LLM call failed: {type(e).__name__}: {e}") from e
+            for delay in (*RETRY_DELAYS_S, None):
+                try:
+                    resp = await self._acompletion(**kwargs)
+                    break
+                except Exception as e:
+                    error = _mapped(e)
+                    if (
+                        delay is None
+                        or not isinstance(error, LlmUnavailableError)
+                        or isinstance(e, openai.APITimeoutError)
+                    ):
+                        raise error from e
+                    log.warning("%s; retrying in %ss (%s)", error, delay, request.idempotency_key)
+                    await asyncio.sleep(delay)
         return resp, int((time.monotonic() - start) * 1000)
 
     def _tier(self, request: LlmRequest) -> ModelTier | None:
@@ -225,6 +237,18 @@ def strip_reasoning(text: str) -> str:
     if "</think>" in text:  # the opening tag was part of the chat template
         text = text.rsplit("</think>", 1)[1]
     return text.strip()
+
+
+def _mapped(e: Exception) -> LlmUnavailableError | LlmRequestError:
+    if isinstance(e, openai.APIConnectionError):  # includes timeouts
+        return LlmUnavailableError(f"LLM connection failed: {e}")
+    if isinstance(e, openai.OpenAIError):
+        status = getattr(e, "status_code", None)
+        if isinstance(status, int) and (status >= 500 or status in _RETRYABLE_STATUS):
+            return LlmUnavailableError(f"LLM returned {status}: {e}")
+        return LlmRequestError(f"LLM returned {status}: {e}")
+    # e.g. ValueError for an unknown provider prefix
+    return LlmRequestError(f"LLM call failed: {type(e).__name__}: {e}")
 
 
 def _stop_reason(finish_reason: str | None) -> str | None:

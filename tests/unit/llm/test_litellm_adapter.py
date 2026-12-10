@@ -8,6 +8,7 @@ import pytest
 from litellm import exceptions as llm_errors
 from pydantic import BaseModel, Field
 
+from fleetuw.adapters.llm import litellm_llm
 from fleetuw.adapters.llm.litellm_llm import (
     LiteLLM,
     openai_messages,
@@ -231,6 +232,19 @@ async def test_other_providers_get_no_num_ctx() -> None:
     assert "num_ctx" not in seen[0]
 
 
+async def test_bedrock_gets_the_aws_region_and_ollama_does_not() -> None:
+    tier = {"model": QWEN, "deployment": "bedrock/qwen.x", "max_tokens": 8}
+    models = ModelsConfig.model_validate({"tiers": {"t": tier}})
+    seen: list[dict[str, Any]] = []
+    settings = make_settings(aws_region="us-west-2")
+    llm = LiteLLM(settings, models=models, acompletion=fake_completion(ok("hi"), seen=seen))
+    await llm.complete(_req())
+    await _llm(ok("hi"), seen).complete(_req())
+    assert seen[0]["aws_region_name"] == "us-west-2"
+    assert "aws_region_name" not in seen[1]
+    assert llm.provider == "bedrock"
+
+
 async def test_the_tier_temperature_is_sent() -> None:
     tier = {"model": QWEN, "deployment": QWEN_OLLAMA, "max_tokens": 8, "temperature": 0}
     models = ModelsConfig.model_validate({"tiers": {"t": tier}})
@@ -385,3 +399,53 @@ async def test_transient_errors_are_retryable(error: Exception) -> None:
 async def test_permanent_errors_are_not_retried(error: Exception) -> None:
     with pytest.raises(LlmRequestError):
         await _llm(raises(error)).parse(_req(), Answer)
+
+
+# ── retries ─────────────────────────────────────────────────────────────────────────────
+@pytest.fixture(autouse=True)
+def _no_retry_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(litellm_llm, "RETRY_DELAYS_S", (0, 0), raising=False)
+
+
+def _fails_first(error: Exception, times: int = 1) -> Any:
+    calls = {"n": 0}
+
+    def handler(kwargs: dict[str, Any]) -> Any:
+        calls["n"] += 1
+        if calls["n"] <= times:
+            raise error
+        return ok("hi")(kwargs)
+
+    return handler
+
+
+async def test_a_rate_limit_is_retried_then_answered() -> None:
+    seen: list[dict[str, Any]] = []
+    busy = llm_errors.RateLimitError("busy", llm_provider="bedrock", model=QWEN_OLLAMA)
+    result = await _llm(_fails_first(busy), seen).complete(_req())
+    assert (result.text, len(seen)) == ("hi", 2)
+
+
+async def test_a_transient_error_gives_up_after_three_tries() -> None:
+    seen: list[dict[str, Any]] = []
+    down = llm_errors.ServiceUnavailableError("down", llm_provider="ollama", model=QWEN_OLLAMA)
+    with pytest.raises(LlmUnavailableError):
+        await _llm(raises(down), seen).complete(_req())
+    assert len(seen) == 3
+
+
+async def test_a_timeout_is_not_retried() -> None:
+    # A call that ran out its whole timeout would most likely do it again.
+    seen: list[dict[str, Any]] = []
+    slow = llm_errors.Timeout("slow", model=QWEN_OLLAMA, llm_provider="ollama")
+    with pytest.raises(LlmUnavailableError):
+        await _llm(raises(slow), seen).complete(_req())
+    assert len(seen) == 1
+
+
+async def test_a_permanent_error_is_tried_once() -> None:
+    seen: list[dict[str, Any]] = []
+    bad = llm_errors.BadRequestError("bad", model=QWEN_OLLAMA, llm_provider="ollama")
+    with pytest.raises(LlmRequestError):
+        await _llm(raises(bad), seen).parse(_req(), Answer)
+    assert len(seen) == 1

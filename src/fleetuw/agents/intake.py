@@ -3,12 +3,16 @@
 1. Read ``manifest.json``; every file is read through its manifest sha256 (tamper-evident).
 2. Each PDF: identify the ACORD form and edition, then extract (AcroForm → text → vision).
    PDFs that are not ACORD forms (loss runs) are listed in the report and skipped.
-3. The driver schedule (xlsx) fills in what the 127/163 do not carry.
+3. The driver schedule (xlsx) fills in what the 127/163 do not carry. One that cannot be
+   read is listed in the report and skipped.
 4. Assemble, run the DQ checks, write ``artifacts/extraction/{sid}/{run_id}.json`` (the
-   extract) and ``….report.json`` (per-document detail) *before* returning. The cost of
-   every LLM call is in the report, billed even when the extract is unusable.
+   extract), then ``….report.json`` (per-document detail), *before* returning. The report
+   is written last because it marks the run done (``api.inbox.resume_unfinished``). The cost
+   of every LLM call is in the report, billed even when the extract is unusable.
 
-A plain async class: the API's inbox webhook runs it in the background (``fleetuw.api.inbox``).
+A plain async class with two callers, which both start from ``intake_input`` so a manifest
+gets the same run id either way: the API's inbox webhook runs it in the background on-prem
+(``fleetuw.api.inbox``), and the queue worker runs it on AWS (``fleetuw.worker``).
 """
 
 import asyncio
@@ -18,8 +22,7 @@ from typing import Final
 from opentelemetry.trace import Span
 from pydantic import BaseModel, ConfigDict, Field
 
-from fleetuw.config.infra import ARTIFACTS_BUCKET
-from fleetuw.config.settings import Settings
+from fleetuw.config.infra import ARTIFACTS_BUCKET, INBOX_BUCKET
 from fleetuw.contracts.activities import IntakeInput, IntakeResult
 from fleetuw.contracts.cost import CostEntry, CostSummary
 from fleetuw.contracts.errors import PermanentStageError
@@ -41,16 +44,38 @@ from fleetuw.ports.documents import (
     FormIdentifier,
     PdfVariant,
 )
-from fleetuw.ports.storage import ObjectStore, get_model, put_model
+from fleetuw.ports.storage import ObjectNotFoundError, ObjectStore, get_model, put_model
 
 log = logging.getLogger(__name__)
 
 CONCURRENCY: Final = 4
+# Part of every LLM idempotency key (``{sid}:intake:{file}.extract``).
+STAGE: Final = "intake"
+RUN_ID_LEN: Final = 12
 
 
 def artifacts_base(submission_id: str, run_id: str) -> str:
     """``{base}.json`` is the extract, ``{base}.report.json`` the report (in ``artifacts``)."""
     return f"extraction/{submission_id}/{run_id}"
+
+
+async def intake_input(store: ObjectStore, manifest_key: str) -> IntakeInput:
+    """The run inputs for an inbox manifest (``{sid}/manifest.json`` in the inbox bucket).
+
+    The run id is the manifest's sha256 prefix, so running the same manifest again rewrites
+    the same ``artifacts/extraction/{sid}/{run_id}.*`` objects instead of making new ones.
+    ``ObjectNotFoundError`` / ``ValidationError`` if the manifest is missing or invalid.
+    """
+    ref = await store.stat(INBOX_BUCKET, manifest_key)
+    if ref is None:
+        raise ObjectNotFoundError(f"{INBOX_BUCKET}/{manifest_key}")
+    manifest = await get_model(store, ref, SubmissionManifest)
+    return IntakeInput(
+        submission_id=manifest.submission_id,
+        run_id=ref.sha256[:RUN_ID_LEN],
+        stage=STAGE,
+        manifest_ref=ref,
+    )
 
 
 class IntakeFailedError(PermanentStageError):
@@ -83,6 +108,7 @@ class IntakeReport(BaseModel):
     missing_items: dict[str, list[int]]
     rejected: list[str]
     dropped_rows: list[str]
+    schedule_errors: list[str] = Field(default_factory=list)
     cost: CostSummary
 
 
@@ -195,9 +221,15 @@ class IntakeAgent:
             )
         pdfs = [f for f in manifest.files if f.kind is FileKind.PDF]
         sheets = [f for f in manifest.files if f.kind is FileKind.SPREADSHEET]
-        results = await asyncio.gather(
-            *(self._document(inp, self._ref(inp.manifest_ref, f), f.name) for f in pdfs)
-        )
+        try:  # unlike gather, a failure cancels the documents still running
+            async with asyncio.TaskGroup() as tg:
+                tasks = [
+                    tg.create_task(self._document(inp, self._ref(inp.manifest_ref, f), f.name))
+                    for f in pdfs
+                ]
+        except* Exception as group:
+            raise group.exceptions[0] from None  # callers handle the error itself
+        results = [t.result() for t in tasks]
         spent = [e for _, _, entries in results for e in entries]
         sources = [
             SourceDocument(r.name, self._ref(inp.manifest_ref, f).key, got)
@@ -205,10 +237,18 @@ class IntakeAgent:
             if got is not None
         ]
         schedule = schedule_key = None
+        schedule_errors: list[str] = []
         if sheets:
             ref = self._ref(inp.manifest_ref, sheets[0])
-            schedule = read_schedule(await self._store.get_bytes(ref))
-            schedule_key = ref.key
+            data = await self._store.get_bytes(ref)  # a changed file fails the whole run
+            try:
+                schedule = read_schedule(data)
+            except Exception as e:  # any malformed workbook; the PDFs still make the extract
+                log.warning("intake %s: %s unreadable: %s", inp.submission_id, sheets[0].name, e)
+                schedule_errors.append(f"{sheets[0].name}: {type(e).__name__}: {e}")
+            else:
+                schedule_key = ref.key
+                schedule_errors = schedule.errors
         assembly = assemble(sources, schedule=schedule, schedule_key=schedule_key)
 
         reports = [r for r, _, _ in results]
@@ -236,17 +276,20 @@ class IntakeAgent:
             missing_items=assembly.missing_items,
             rejected=assembly.rejected,
             dropped_rows=assembly.dropped_rows,
+            schedule_errors=schedule_errors,
             cost=cost,
         )
         base = artifacts_base(inp.submission_id, inp.run_id)
-        await put_model(self._store, ARTIFACTS_BUCKET, f"{base}.report.json", report)
+        report_key = f"{base}.report.json"
         extract = assembly.extract
         if extract is None:
+            await put_model(self._store, ARTIFACTS_BUCKET, report_key, report)
             raise IntakeFailedError(
                 f"{inp.submission_id}: no usable extract ({'; '.join(assembly.errors)}); "
-                f"see {ARTIFACTS_BUCKET}/{base}.report.json"
+                f"see {ARTIFACTS_BUCKET}/{report_key}"
             )
         extract_ref = await put_model(self._store, ARTIFACTS_BUCKET, f"{base}.json", extract)
+        await put_model(self._store, ARTIFACTS_BUCKET, report_key, report)  # last: marks it done
         log.info("intake %s: %d documents, flags=%s, $%s", inp.submission_id, len(acord),
                  [f.value for f in dq.flags], cost.total_usd)  # fmt: skip
         return IntakeResult(
@@ -257,19 +300,3 @@ class IntakeAgent:
             driver_count=len(extract.drivers),
             cost=cost,
         )
-
-
-def build(
-    settings: Settings,
-    object_store: ObjectStore,
-    form_identifier: FormIdentifier,
-    document_extractor: DocumentExtractor,
-) -> IntakeAgent:
-    registry = AcordFormRegistry.from_yaml(settings.config_dir / "acord" / "forms.yaml")
-    return IntakeAgent(
-        object_store=object_store,
-        form_identifier=form_identifier,
-        document_extractor=document_extractor,
-        registry=registry,
-        maps=AcordMaps.load(settings.config_dir / "acord", registry),
-    )

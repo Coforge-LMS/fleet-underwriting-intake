@@ -1,11 +1,11 @@
-# ADR-016: LLM calls through LiteLLM; Qwen3-VL on local Ollama
+# ADR-016: LLM calls through LiteLLM; Qwen3-VL on Ollama (on-prem) and Bedrock (AWS)
 
-- **Status:** Accepted · **Date:** 2026-12-09 · **Updated:** 2026-12-09 (Instruct model, page
-  images, VIN check, `FLEETUW_ENV`)
+- **Status:** Accepted · **Date:** 2026-12-09 · **Updated:** 2026-12-10 (`aws` environment:
+  `config/models/aws.yaml`, Bedrock region)
 
 ## Context
-Intake's models are **Qwen3-VL**: `Qwen3-VL-8B-Instruct` on Ollama on-prem now, and
-`Qwen3-VL-235B-A22B` on Amazon Bedrock later (`qwen.qwen3-vl-235b-a22b`, on demand in
+Intake's models are **Qwen3-VL**: `Qwen3-VL-8B-Instruct` on Ollama on-prem, and
+`Qwen3-VL-235B-A22B` on Amazon Bedrock on AWS (`qwen.qwen3-vl-235b-a22b`, on demand in
 us-east-1 and us-west-2). One codebase serves both, so provider choice must stay out of the
 code. Compared with the hosted model used before, Qwen3-VL **reads images, not PDFs**, and has
 **no prompt caching** and **no effort setting**.
@@ -77,8 +77,15 @@ a person.
   though intake flags it.
 - ⚠️ Every eval document comes from one synthetic generator; real broker scans will do worse.
 - ⚠️ LiteLLM releases often; it is pinned to one minor version.
-- ⚠️ For Bedrock, still to check: its 3.75 MB per-image limit against 300 dpi scan PNGs, and
-  whether LiteLLM's Bedrock route honours `response_format` for Qwen.
+- ⚠️ For Bedrock, still to check on a live run: its 3.75 MB per-image limit against 300 dpi
+  scan PNGs, and whether LiteLLM's Bedrock route honours `response_format` for Qwen (AWS's
+  model card lists no Bedrock structured-output support for this model). If it does not, drop
+  `response_format` for `bedrock/` deployments and rely on the schema in the prompt plus
+  pydantic validation.
+- ℹ️ `aws` (`config/models/aws.yaml`): `bedrock/qwen.qwen3-vl-235b-a22b`, in-region only, so
+  the adapter sends `aws_region_name` (`AWS_REGION`) and LiteLLM signs with boto3's
+  credentials (the ECS task role). `extract_vision.max_tokens` is 8192, the model's output cap
+  on Bedrock. No `context_window` or `max_concurrency`: both are Ollama-only concerns.
 
 ## Alternatives considered
 - **A LiteLLM proxy service.** One more container to run, for no gain with one caller.

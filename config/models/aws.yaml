@@ -1,0 +1,27 @@
+# AWS models (FLEETUW_ENV=aws; ADR-005, ADR-016). Calls go through LiteLLM to Amazon Bedrock.
+# Same tiers as onprem.yaml, so intake runs unchanged; only the deployment string differs.
+#   model:       model id (the pricing.yaml key)
+#   deployment:  LiteLLM model string. bedrock/<Bedrock model id>; the region is AWS_REGION.
+#   max_tokens:  output budget. Qwen3-VL-235B on Bedrock answers at most 8192 tokens, so
+#                extract_vision gets less than on-prem (12288).
+#   temperature: 0 makes reads deterministic, as on-prem.
+# No context_window: it is sent only to Ollama (num_ctx). Bedrock serves the model with its
+# full 256K context.
+# Qwen3-VL-235B-A22B Instruct is offered in-region only (no inference profile), e.g. us-east-1,
+# us-east-2, us-west-2. Request model access in the Bedrock console of AWS_REGION first.
+tiers:
+  classify:
+    model: qwen3-vl-235b-a22b
+    deployment: bedrock/qwen.qwen3-vl-235b-a22b
+    max_tokens: 4096
+    temperature: 0
+  extract_vision:
+    model: qwen3-vl-235b-a22b
+    deployment: bedrock/qwen.qwen3-vl-235b-a22b
+    max_tokens: 8192
+    temperature: 0
+
+# No max_concurrency: Bedrock takes parallel calls (intake runs up to 4 documents at once).
+
+confidence:
+  vision_llm: 0.8

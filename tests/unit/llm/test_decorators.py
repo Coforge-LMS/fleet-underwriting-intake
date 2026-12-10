@@ -23,19 +23,8 @@ from tests.support.factories import make_settings
 from tests.support.fake_llm import ScriptedLLM
 from tests.support.llm import QWEN, Answer, fake_completion, ok
 
-# Local Qwen is free; a priced model shows the metering arithmetic.
-_FREE = Decimal(0)
-PRICING = Pricing(
-    models={
-        QWEN: ModelPrice(
-            input=Decimal(2),
-            output=Decimal(10),
-            cache_read=_FREE,
-            cache_write_5m=_FREE,
-            cache_write_1h=_FREE,
-        )
-    }
-)
+# A priced model (local Qwen is free) shows the metering arithmetic.
+PRICING = Pricing(models={QWEN: ModelPrice(input=Decimal(2), output=Decimal(10))})
 
 
 def test_labelled_dob_licence_and_ssn_are_masked() -> None:

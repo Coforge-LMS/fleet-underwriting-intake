@@ -43,11 +43,13 @@ UNVERIFIED_CONFIDENCE: Final = 0.0
 class _Forms:
     """Maps and inventories by form edition, loaded once."""
 
-    def __init__(self, settings: Settings, registry: AcordFormRegistry | None) -> None:
+    def __init__(
+        self, settings: Settings, registry: AcordFormRegistry | None, maps: AcordMaps | None
+    ) -> None:
         self.registry = registry or AcordFormRegistry.from_yaml(
             settings.config_dir / "acord" / "forms.yaml"
         )
-        self.maps = AcordMaps.load(settings.config_dir / "acord", self.registry)
+        self.maps = maps or AcordMaps.load(settings.config_dir / "acord", self.registry)
         self._contracts = settings.contracts_dir / "acord"
         self._pages: dict[tuple[str, str], dict[str, int]] = {}
 
@@ -98,9 +100,13 @@ class AcroFormExtractor:
     """Fillable PDFs: field values through the map. Deterministic, zero tokens."""
 
     def __init__(
-        self, settings: Settings | None = None, *, registry: AcordFormRegistry | None = None
+        self,
+        settings: Settings | None = None,
+        *,
+        registry: AcordFormRegistry | None = None,
+        maps: AcordMaps | None = None,
     ) -> None:
-        self._forms = _Forms(settings or get_settings(), registry)
+        self._forms = _Forms(settings or get_settings(), registry, maps)
 
     def read(self, pdf: bytes, form: AcordFormSpec) -> ReadResult:
         return read_values(self._forms.map_for(form), acroform.read_fields(pdf))
@@ -126,10 +132,11 @@ class LlmFormExtractor:
         *,
         llm_provider: LLMProvider,
         registry: AcordFormRegistry | None = None,
+        maps: AcordMaps | None = None,
         models: ModelsConfig | None = None,
     ) -> None:
         s = settings or get_settings()
-        self._forms = _Forms(s, registry)
+        self._forms = _Forms(s, registry, maps)
         self._llm = llm_provider
         self._models = models or ModelsConfig.from_yaml(s.models_path)
         self._system = load_prompt(s, TIER)
@@ -209,14 +216,18 @@ class VariantDispatchExtractor:
         *,
         llm_provider: LLMProvider | None = None,
         registry: AcordFormRegistry | None = None,
+        maps: AcordMaps | None = None,
         models: ModelsConfig | None = None,
     ) -> None:
         s = settings or get_settings()
         reg = registry or AcordFormRegistry.from_yaml(s.config_dir / "acord" / "forms.yaml")
-        self._acro = AcroFormExtractor(s, registry=reg)
+        maps = maps or AcordMaps.load(s.config_dir / "acord", reg)
+        self._acro = AcroFormExtractor(s, registry=reg, maps=maps)
         self._llm: LlmFormExtractor | None = None
         if llm_provider is not None:
-            self._llm = LlmFormExtractor(s, llm_provider=llm_provider, registry=reg, models=models)
+            self._llm = LlmFormExtractor(
+                s, llm_provider=llm_provider, registry=reg, maps=maps, models=models
+            )
 
     async def extract(
         self, pdf: bytes, *, form: AcordFormSpec, variant: PdfVariant, idempotency_key: str
