@@ -53,5 +53,5 @@ make help
 | What intake tells the LLM | `config/prompts/*.md`, then `make extraction-eval` ([runbook](docs/runbook.md#evaluate)) |
 | Which model each step uses | `config/models/<env>.yaml` (LiteLLM model strings; `FLEETUW_ENV`) |
 | Which adapter backs a port | `src/fleetuw/config/wiring.py` |
-| How intake runs on AWS (S3, Bedrock) | `src/fleetuw/cli/intake.py`, `config/models/aws.yaml` ([runbook](docs/runbook.md#aws)) |
+| How intake runs on AWS (S3, SQS, Bedrock) | `src/fleetuw/worker.py`, `config/models/aws.yaml` ([runbook](docs/runbook.md#aws)) |
 | ACORD editions and field maps | `config/acord/` |

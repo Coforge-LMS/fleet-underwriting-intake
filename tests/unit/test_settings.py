@@ -29,14 +29,16 @@ def test_aws_picks_its_models_file_and_reads_its_settings(
     monkeypatch.setenv("FLEETUW_ENV", "aws")
     monkeypatch.setenv("AWS_REGION", "us-west-2")
     monkeypatch.setenv("S3_BUCKET_PREFIX", "nk-fleetuw-")
+    monkeypatch.setenv("INTAKE_QUEUE_URL", "https://sqs.us-west-2.amazonaws.com/1/fleetuw-intake")
     s = Settings(_env_file=None)
     assert (s.env, s.models_path) == ("aws", Path("config/models/aws.yaml"))
     assert (s.aws_region, s.s3_bucket_prefix) == ("us-west-2", "nk-fleetuw-")
+    assert s.intake_queue_url == "https://sqs.us-west-2.amazonaws.com/1/fleetuw-intake"
 
 
 def test_aws_defaults() -> None:
     s = Settings(_env_file=None)
-    assert (s.aws_region, s.s3_bucket_prefix) == ("us-east-1", "")
+    assert (s.aws_region, s.s3_bucket_prefix, s.intake_queue_url) == ("us-east-1", "", None)
 
 
 def test_an_unknown_environment_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:

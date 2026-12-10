@@ -72,7 +72,7 @@ adapters and that file:
 | Environment | Object store | LLM |
 |---|---|---|
 | `onprem` (compose default, the eval) | MinIO | live: Qwen3-VL-8B-Instruct on the host's Ollama |
-| `aws` (Fargate task, [AWS](#aws)) | S3 | live: Qwen3-VL-235B-A22B on Amazon Bedrock |
+| `aws` (Fargate worker, [AWS](#aws)) | S3 | live: Qwen3-VL-235B-A22B on Amazon Bedrock |
 | `ADAPTERS_PROFILE=test` (unit tests) | in memory | none bound; tests inject a scripted fake |
 
 **VINs are checked, not trusted.** A VIN the model read must appear in a flattened PDF's text
@@ -132,14 +132,16 @@ edit, `docker compose restart api`, then rerun the eval.
 ## AWS
 
 `FLEETUW_ENV=aws` runs the same agent against S3 and Qwen3-VL-235B on Bedrock
-(`config/models/aws.yaml`). `fleetuw intake run SID` runs one submission straight from the
-inbox bucket and exits, so it works from a laptop and as a one-off Fargate task.
+(`config/models/aws.yaml`). Intake is started by the inbox bucket, not a webhook: each
+`manifest.json` PUT sends an S3 event to an SQS queue, and `fleetuw intake worker` (a Fargate
+task in a private subnet) runs intake for it ([ADR-017](adr/ADR-017-s3-sqs-intake-trigger.md)).
 
 | Variable | Example | Notes |
 |---|---|---|
-| `FLEETUW_ENV` | `aws` | S3 and Bedrock adapters |
-| `AWS_REGION` | `us-east-1` | buckets and Bedrock; ECS sets it in every task |
+| `FLEETUW_ENV` | `aws` | S3, SQS and Bedrock adapters |
+| `AWS_REGION` | `us-east-1` | buckets, queue and Bedrock; ECS sets it in every task |
 | `S3_BUCKET_PREFIX` | `nk-fleetuw-` | real buckets are `<prefix>submissions-inbox`, `<prefix>artifacts` |
+| `INTAKE_QUEUE_URL` | `https://sqs.us-east-1.amazonaws.com/<account>/fleetuw-intake` | the worker only |
 
 No credentials are configured: boto3 uses the ECS task role on Fargate, and your AWS CLI login
 on a laptop. Leave `OTEL_EXPORTER_OTLP_ENDPOINT` unset; logs go to CloudWatch through the task
@@ -157,9 +159,34 @@ uv run fleetuw intake run SUB-2026-0002   # exit 0 done, 1 intake failed, 2 mani
 aws s3 ls s3://<prefix>artifacts/extraction/SUB-2026-0002/
 ```
 
+Then with the queue and the bucket notification set up:
+
+```bash
+export INTAKE_QUEUE_URL=https://sqs.us-east-1.amazonaws.com/<account>/fleetuw-intake
+uv run fleetuw inbox drop SUB-2026-0008
+uv run fleetuw intake worker --drain      # exits once the queue is empty
+```
+
+### What the worker does with a message
+
+| Message | Outcome | Afterwards |
+|---|---|---|
+| `s3:TestEvent`, or no inbox manifest key | skipped | deleted |
+| not an S3 event; manifest missing or invalid | rejected | deleted |
+| the run's report already exists | duplicate | deleted |
+| intake finished | done | deleted |
+| `IntakeFailedError` (no usable extract) | failed | deleted; the report says why |
+| any other error | retry | redelivered after the visibility timeout; dead-lettered after 3 |
+
+A message in `fleetuw-intake-dlq` failed three times: read the worker's log in CloudWatch for
+its message id, fix the cause, then redrive it from the SQS console.
+
 The task role needs `s3:GetObject` and `s3:ListBucket` on the inbox (without ListBucket a
 missing manifest reads as 403, not 404), `s3:PutObject` and `s3:GetObject` on
-`artifacts/extraction/*`, and `bedrock:InvokeModel` on the Qwen model.
+`artifacts/extraction/*`, `s3:ListBucket` on the artifacts bucket for `extraction/*` (without
+it S3 answers a HEAD on a missing report with 403, and the duplicate check fails),
+`bedrock:InvokeModel` on the Qwen model, and `sqs:ReceiveMessage`, `sqs:DeleteMessage`,
+`sqs:ChangeMessageVisibility` on the queue.
 
 ## Troubleshooting
 

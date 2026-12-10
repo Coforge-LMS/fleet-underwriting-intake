@@ -1,10 +1,14 @@
 """``fleetuw intake``: run intake from the command line (the Fargate task's entrypoint on AWS).
 
+- ``worker``: read S3 notifications from the inbox queue and run intake for each manifest
+  (``fleetuw.worker``). ``--drain`` exits once the queue is empty: the lab's one-off task.
 - ``run SID``: run one submission straight from the inbox, no queue. Exit 0 done, 1 intake
   failed (the report is written), 2 manifest missing or invalid, 3 unexpected error (no report).
 """
 
 import asyncio
+import contextlib
+import signal
 from typing import TYPE_CHECKING, Annotated
 
 import typer
@@ -12,6 +16,8 @@ import typer
 from fleetuw.config.settings import Settings
 
 if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
+
     from fleetuw.agents.intake import IntakeAgent
     from fleetuw.config.wiring import Adapters
 
@@ -84,3 +90,49 @@ def intake_run(submission_id: Annotated[str, typer.Argument(help="e.g. SUB-2026-
         typer.echo(f"report:  {base}.report.json")
 
     asyncio.run(run())
+
+
+@intake_app.command("worker")
+def intake_worker(
+    drain: Annotated[
+        bool, typer.Option("--drain", help="Exit once the queue is empty (one-off task)")
+    ] = False,
+) -> None:
+    """Run intake for each manifest notification on the inbox queue (INTAKE_QUEUE_URL)."""
+    from fleetuw.config import infra, wiring
+    from fleetuw.worker import IntakeWorker
+
+    settings = Settings()
+    _logging(settings)
+    adapters = wiring.build(settings)
+    worker = IntakeWorker(
+        store=adapters.object_store,
+        queue=wiring.inbox_queue(settings),
+        agent=_agent(adapters),
+        # S3 events carry the real bucket name, prefix included.
+        inbox_bucket=f"{settings.s3_bucket_prefix}{infra.INBOX_BUCKET}",
+    )
+
+    async def run() -> int:
+        stop = asyncio.Event()
+        # ECS sends SIGTERM on stop: finish the current message, then exit.
+        with _on_sigterm(stop.set):
+            return await worker.run(drain=drain, stop=stop)
+
+    handled = asyncio.run(run())
+    typer.echo(f"worker stopped: {handled} message{'s' if handled != 1 else ''} handled")
+
+
+@contextlib.contextmanager
+def _on_sigterm(callback: "Callable[[], object]") -> "Iterator[None]":
+    """Call ``callback`` on SIGTERM while inside (where the loop supports signal handlers)."""
+    loop = asyncio.get_running_loop()
+    try:
+        loop.add_signal_handler(signal.SIGTERM, callback)
+    except (NotImplementedError, RuntimeError):  # Windows, or not the main thread (tests)
+        yield
+        return
+    try:
+        yield
+    finally:
+        loop.remove_signal_handler(signal.SIGTERM)

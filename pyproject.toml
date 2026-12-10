@@ -23,7 +23,7 @@ dependencies = [
     "opentelemetry-instrumentation-httpx>=0.66b3",
     "litellm>=1.113,<1.114",
     "openai>=2.20,<4",
-    # FLEETUW_ENV=aws: the S3 adapter (LiteLLM also uses it for Bedrock).
+    # FLEETUW_ENV=aws: S3 and SQS adapters (LiteLLM also uses it for Bedrock).
     "boto3>=1.44,<2",
 ]
 
@@ -160,6 +160,7 @@ source_modules = [
     "fleetuw.documents",
     "fleetuw.agents",
     "fleetuw.api",
+    "fleetuw.worker",
 ]
 forbidden_modules = ["fleetuw.adapters"]
 # The composition root picks the adapters; the API builds its routes from it.

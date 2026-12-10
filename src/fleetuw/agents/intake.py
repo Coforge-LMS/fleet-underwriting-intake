@@ -12,7 +12,7 @@
 
 A plain async class with two callers, which both start from ``intake_input`` so a manifest
 gets the same run id either way: the API's inbox webhook runs it in the background on-prem
-(``fleetuw.api.inbox``), and ``fleetuw intake run`` runs it once on AWS (``fleetuw.cli.intake``).
+(``fleetuw.api.inbox``), and the queue worker runs it on AWS (``fleetuw.worker``).
 """
 
 import asyncio

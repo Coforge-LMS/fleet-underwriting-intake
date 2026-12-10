@@ -53,6 +53,27 @@ def test_aws_stores_in_s3_with_the_same_llm_chain(monkeypatch: pytest.MonkeyPatc
     assert getattr(_inner(llm), "provider", None) == "bedrock"
 
 
+def test_aws_reads_the_inbox_queue_from_sqs(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "test")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "test")
+    from fleetuw.ports.queue import MessageQueue
+
+    url = "https://sqs.us-east-1.amazonaws.com/111122223333/fleetuw-intake"
+    queue = wiring.inbox_queue(make_settings(env="aws", intake_queue_url=url))
+    assert type(queue).__name__ == "SqsQueue"
+    assert isinstance(queue, MessageQueue)
+
+
+def test_aws_without_a_queue_url_is_a_clear_error() -> None:
+    with pytest.raises(ValueError, match="INTAKE_QUEUE_URL"):
+        wiring.inbox_queue(make_settings(env="aws"))
+
+
+def test_onprem_has_no_queue_it_has_the_webhook() -> None:
+    with pytest.raises(ValueError, match="webhook"):
+        wiring.inbox_queue(make_settings(env="onprem"))
+
+
 def _inner(adapter: object) -> object:
     while getattr(adapter, "inner", None) is not None:
         adapter = adapter.inner  # type: ignore[attr-defined]

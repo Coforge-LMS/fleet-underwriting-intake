@@ -12,3 +12,4 @@ Numbers are never reused, so gaps are deleted records.
 | [007](ADR-007-pymupdf.md) | PyMuPDF for ACORD form filling and PDF rendering |
 | [015](ADR-015-modular-backend.md) | Enforced layers and by-name injection |
 | [016](ADR-016-litellm-llm-provider.md) | LLM calls through LiteLLM; Qwen3-VL on Ollama (on-prem) and Bedrock (AWS) |
+| [017](ADR-017-s3-sqs-intake-trigger.md) | On AWS, the inbox bucket starts intake through SQS |

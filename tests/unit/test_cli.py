@@ -82,7 +82,7 @@ def test_inbox_drop_without_the_blanks_fails_clearly(
     assert "make fetch-acord" in result.output
 
 
-# ── fleetuw intake run ───────────────────────────────────────────────────────────
+# ── fleetuw intake (run, worker) ───────────────────────────────────────────────────────────
 _MANIFEST = {
     "submission_id": "SUB-2026-0002",
     "broker_code": "BRK-KEYSTONE",
@@ -185,3 +185,29 @@ def test_intake_run_explains_a_manifest_it_may_not_read(monkeypatch: pytest.Monk
     assert "SUB-2026-0002/manifest.json" in result.output
     assert "s3:ListBucket" in result.output
     assert agent.runs == []
+
+
+def test_intake_worker_drain_handles_the_queue_then_exits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import json
+
+    from fleetuw.adapters.queue.sqs import SqsQueue
+    from fleetuw.config import wiring
+    from tests.support.aws import FakeSqsClient, ManualClock
+
+    agent = _Agent()
+    _intake_cli(monkeypatch, agent)
+    url = "https://sqs.us-east-1.amazonaws.com/111122223333/fleetuw-intake"
+    sqs = FakeSqsClient(url, ManualClock())
+    queue = SqsQueue(client=sqs, queue_url=url)
+    record = {"s3": {"bucket": {"name": "submissions-inbox"},
+                     "object": {"key": "SUB-2026-0002/manifest.json"}}}  # fmt: skip
+    sqs.send(json.dumps({"Records": [record]}))
+    monkeypatch.setattr(wiring, "inbox_queue", lambda _settings: queue)
+
+    result = runner.invoke(app, ["intake", "worker", "--drain"])
+
+    assert result.exit_code == 0, result.output
+    assert len(agent.runs) == 1
+    assert "1 message" in result.output

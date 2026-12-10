@@ -3,7 +3,7 @@
 - ``onprem`` (compose, the extraction eval): MinIO through the same boto3 store as S3, and
   the live LLM through LiteLLM (the models in ``config/models/onprem.yaml``: Qwen3-VL on
   Ollama, ADR-016) behind PII redaction, metering and tracing.
-- ``aws`` (intake on Fargate): S3 through boto3, and the
+- ``aws`` (the intake worker on Fargate): S3 and the SQS inbox queue through boto3, and the
   same LiteLLM chain routed to Qwen3-VL on Bedrock (``config/models/aws.yaml``). Credentials
   come from the ECS task role; nothing secret is configured.
 - ``ADAPTERS_PROFILE=test`` overrides it: an in-memory store and no LLM, so nothing can reach
@@ -18,18 +18,36 @@ from fleetuw.adapters.documents.form_identifier import AcordFormIdentifier
 from fleetuw.adapters.llm.decorators import MeteredLLM, PiiRedactingLLM
 from fleetuw.adapters.llm.litellm_llm import LiteLLM
 from fleetuw.adapters.memory import InMemoryObjectStore
+from fleetuw.adapters.queue.sqs import SqsQueue
 from fleetuw.adapters.storage.s3_boto import S3ObjectStore
 from fleetuw.config.settings import Settings
 from fleetuw.documents.package import AcordMaps
 from fleetuw.domain.acord import AcordFormRegistry
 from fleetuw.observability.tracing import TracedLLM
-from fleetuw.ports import DocumentExtractor, FormIdentifier, LLMProvider, ObjectStore
+from fleetuw.ports import (
+    DocumentExtractor,
+    FormIdentifier,
+    LLMProvider,
+    MessageQueue,
+    ObjectStore,
+)
 
 
 def object_store(settings: Settings) -> ObjectStore:
     if settings.adapters_profile == "test":
         return InMemoryObjectStore()
     return S3ObjectStore(settings=settings)  # S3 or MinIO, by settings.env
+
+
+def inbox_queue(settings: Settings) -> MessageQueue:
+    """The queue the inbox bucket notifies. On-prem has none: MinIO calls the webhook."""
+    if settings.env != "aws":
+        raise ValueError(
+            f"FLEETUW_ENV={settings.env} has no inbox queue: intake starts from the MinIO webhook"
+        )
+    if not settings.intake_queue_url:
+        raise ValueError("FLEETUW_ENV=aws needs INTAKE_QUEUE_URL (the SQS inbox queue)")
+    return SqsQueue(settings=settings)
 
 
 def llm_provider(settings: Settings) -> LLMProvider | None:
