@@ -22,7 +22,7 @@ from tests.support.paths import CONFIG
 
 # Pinned digest of the whole generated world. It changes when scenarios.yaml, the patterns,
 # the generator, or the locked Faker version change: update it deliberately.
-WORLD_SHA256 = "0cc7d99052d4358154240b6131267db954275e085df471d39cc53f1f0e20f521"
+WORLD_SHA256 = "cab89952b3465f18ae88d2aa70d91667bd7234c1ff1cf87e272e520e1f6666a1"
 
 
 def _digest(w: World) -> str:

@@ -1,6 +1,6 @@
-"""Model tiers per task, from ``config/models.yaml`` (ADR-005, ADR-016).
+"""Model tiers per task, from ``config/models/<env>.yaml`` (ADR-005, ADR-016).
 
-Agents ask for a *tier* (``classify``, ``extract_text``…), never a model id, so a model swap
+Agents ask for a *tier* (``classify``, ``extract_vision``), never a model id, so a model swap
 is a config change. ``model`` is the pricing key; ``deployment`` is the LiteLLM model string
 the call is routed on (``ollama_chat/…``, later ``bedrock/…``), defaulting to the model id.
 """
@@ -22,6 +22,9 @@ class ModelTier(BaseModel):
     model: str = Field(min_length=1, description="Model id (pricing key)")
     deployment: str = Field(default="", description="LiteLLM model string; defaults to model")
     max_tokens: int = Field(ge=1, description="Output budget, reasoning included")
+    temperature: float | None = Field(
+        default=None, ge=0, description="Sent when set; otherwise the model's default"
+    )
     context_window: int | None = Field(
         default=None, ge=1, description="Context to load the model with (Ollama's num_ctx)"
     )
@@ -34,11 +37,10 @@ class ModelTier(BaseModel):
 
 
 class PathConfidence(BaseModel):
-    """Provenance confidence recorded for fields read by each LLM path."""
+    """Provenance confidence recorded for fields read by the LLM."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    text_llm: float = Field(default=0.9, ge=0, le=1)
     vision_llm: float = Field(default=0.8, ge=0, le=1)
 
 
@@ -47,6 +49,9 @@ class ModelsConfig(BaseModel):
 
     tiers: dict[str, ModelTier]
     confidence: PathConfidence = PathConfidence()
+    max_concurrency: int | None = Field(
+        default=None, ge=1, description="LLM calls in flight at once; unset is unlimited"
+    )
 
     @classmethod
     def from_yaml(cls, path: Path) -> Self:

@@ -29,7 +29,7 @@ from tests.support.factories import make_settings
 from tests.support.fake_llm import acord_answers, scripted_reader
 from tests.support.paths import CONFIG
 
-SETTINGS = make_settings(config_dir=CONFIG, models_file=CONFIG / "models.yaml")
+SETTINGS = make_settings(config_dir=CONFIG)
 
 
 @pytest.fixture(scope="module")

@@ -1,5 +1,7 @@
-"""Extractors and the variant cascade, on fake-blank renders with a scripted reader."""
+"""Extractors and the variant dispatch, on fake-blank renders with a scripted reader."""
 
+import base64
+import json
 from typing import Any
 
 import pytest
@@ -8,16 +10,18 @@ from pydantic import BaseModel
 from fleetuw.adapters.documents.extractors import (
     AcroFormExtractor,
     LlmFormExtractor,
-    LlmMode,
     VariantDispatchExtractor,
 )
-from fleetuw.documents.extraction import completeness, flat_values, to_read_result
+from fleetuw.documents.extraction import flat_values, to_read_result, unverified_vins
 from fleetuw.documents.fieldmap import read_values
+from fleetuw.documents.identify import PAGE_TOKENS
 from fleetuw.documents.package import AcordMaps
+from fleetuw.documents.text import sorted_page_text
 from fleetuw.domain.acord import AcordFormSpec
 from fleetuw.domain.extract import ExtractionPath
+from fleetuw.llm.models import ModelsConfig
 from fleetuw.ports import DocumentExtractor
-from fleetuw.ports.documents import PdfVariant
+from fleetuw.ports.documents import ExtractionFailedError, PdfVariant
 from fleetuw.ports.llm import LlmRequest
 from fleetuw.seed.build import AcordRenderer
 from fleetuw.seed.generate import World
@@ -28,8 +32,11 @@ from tests.support.llm import QWEN
 from tests.support.paths import CONFIG
 from tests.support.personas import RIDGELINE
 
-SETTINGS = make_settings(config_dir=CONFIG, models_file=CONFIG / "models.yaml")
+SETTINGS = make_settings(config_dir=CONFIG)
 Docs = list[tuple[str, AcordFormSpec, bytes]]
+#: A real misread from the local Qwen3-VL eval: the R of HHDR dropped (16 characters).
+VIN = "3AKJHHDR6LS963991"
+MISREAD = "3AKJHHD6LS963991"
 
 
 @pytest.fixture(scope="module")
@@ -79,14 +86,28 @@ def test_flat_values_round_trip(maps: AcordMaps, answers: dict[Any, Any]) -> Non
         flat = flat_values(read)
         back = to_read_result(flat, read.provenance, {g.path for g in fmap.groups})
         assert (back.data, back.items) == (read.data, read.items)
-        assert completeness(fmap, read) == 1.0
 
 
-def test_completeness_counts_missing_required_values(answers: dict[Any, Any]) -> None:
-    fmap, values = answers[(RIDGELINE, "acord129_p1.pdf")]
-    vin_fields = {k for k in values if k.startswith("Vehicle_VINIdentifier_")}
-    read = read_values(fmap, {k: v for k, v in values.items() if k not in vin_fields})
-    assert 0.8 < completeness(fmap, read) < 1.0
+# ── VIN check ───────────────────────────────────────────────────────────────────────────
+@pytest.mark.parametrize(
+    ("vin", "page_text", "unverified"),
+    [
+        (VIN, [f"1 2024 FREIGHTLINER {VIN} 80000"], []),  # printed as read
+        (MISREAD, [f"1 2024 FREIGHTLINER {VIN} 80000"], ["vehicles[0].vin"]),  # not printed
+        (VIN[:-1], [f"1 2024 FREIGHTLINER {VIN} 80000"], ["vehicles[0].vin"]),  # truncated
+        (VIN.lower(), [f"1 2024 FREIGHTLINER {VIN} 80000"], []),  # case is not a misread
+        (VIN, ["", " "], []),  # a scan: valid VIN
+        (MISREAD, [""], ["vehicles[0].vin"]),  # a scan: 16 characters
+        ("3AKJHHD R6LS963991", [""], []),  # a split VIN normalises to the valid one
+        ("", [""], []),  # a blank VIN is a missing field, not a misread
+    ],
+)
+def test_unverified_vins_flags_vins_the_page_does_not_confirm(
+    vin: str, page_text: list[str], unverified: list[str]
+) -> None:
+    values = {"vehicles[0].vin": vin, "vehicles[0].make": "FREIGHTLINER"}
+
+    assert unverified_vins(values, page_text) == unverified
 
 
 # ── per path ────────────────────────────────────────────────────────────────────────────
@@ -105,107 +126,150 @@ async def test_acroform_path_is_exact_and_free(fake_renderer: AcordRenderer, wor
     assert (vin.document.form, vin.document.page) == ("129", 1)
 
 
-@pytest.mark.parametrize(
-    ("mode", "variant", "path", "confidence"),
-    [
-        (LlmMode.TEXT, PdfVariant.FLATTENED, ExtractionPath.TEXT_LLM, 0.9),
-        (LlmMode.VISION, PdfVariant.SCANNED, ExtractionPath.VISION_LLM, 0.8),
-    ],
-)
-async def test_llm_paths_decode_through_the_map(
-    fake_renderer: AcordRenderer,
-    world: World,
-    answers: dict[Any, Any],
-    mode: LlmMode,
-    variant: PdfVariant,
-    path: ExtractionPath,
-    confidence: float,
+@pytest.mark.parametrize("variant", [PdfVariant.FLATTENED, PdfVariant.SCANNED])
+async def test_llm_path_decodes_page_images_through_the_map(
+    fake_renderer: AcordRenderer, world: World, answers: dict[Any, Any], variant: PdfVariant
 ) -> None:
     llm = ScriptedLLM(perfect_reader(answers))
-    ex = LlmFormExtractor(SETTINGS, llm_provider=llm, mode=mode)
+    ex = LlmFormExtractor(SETTINGS, llm_provider=llm)
     got = await _check_against_truth(
         ex, _docs(fake_renderer, world, variant), variant, _truth(world)
     )
     for g in got:
-        assert g.path is path
-        assert {p.confidence for p in g.provenance.values()} == {confidence}
+        assert g.path is ExtractionPath.VISION_LLM
+        assert {p.confidence for p in g.provenance.values()} == {0.8}
         assert len(g.cost_entries) == 1
     by_form = {r.idempotency_key.split(":")[2].split("_")[0].removesuffix(".pdf.extract"): r
                for r in llm.requests}  # fmt: skip
     for req in llm.requests:
         assert req.model == QWEN
-        assert req.tier == f"extract_{mode.value}"
-        kinds = {b["type"] for b in blocks(req)}
-        assert kinds == ({"text"} if mode is LlmMode.TEXT else {"document", "text"})
+        assert req.tier == "extract_vision"
+        assert {b["type"] for b in blocks(req)} == {"image", "text"}
     assert by_form["acord127"].redact_pii is False  # drivers' DOB and licence are targets
     assert by_form["acord125"].redact_pii is True
     assert "ACORD 129" in (by_form["acord129"].system or "")
 
 
-async def test_text_blocks_carry_the_text_layer(
+async def test_vision_sends_one_grayscale_png_per_page_and_no_pdf(
     fake_renderer: AcordRenderer, world: World, answers: dict[Any, Any]
 ) -> None:
     llm = ScriptedLLM(perfect_reader(answers))
-    ex = LlmFormExtractor(SETTINGS, llm_provider=llm, mode=LlmMode.TEXT)
-    name, spec, pdf = next(
-        d for d in _docs(fake_renderer, world, PdfVariant.FLATTENED) if "129" in d[0]
+    ex = LlmFormExtractor(SETTINGS, llm_provider=llm)
+    name, spec, pdf = next(d for d in _docs(fake_renderer, world, PdfVariant.SCANNED))
+
+    await ex.extract(pdf, form=spec, variant=PdfVariant.SCANNED, idempotency_key=_key(name))
+
+    pngs = [base64.b64decode(b["source"]["data"]) for b in blocks(llm.requests[0])
+            if b["type"] == "image"]  # fmt: skip
+    # Byte 25 of a PNG is its IHDR colour type: 0 is grayscale.
+    assert [png[25] for png in pngs] == [0] * len(sorted_page_text(pdf))
+
+
+@pytest.mark.parametrize(
+    ("variant", "dpi"), [(PdfVariant.FLATTENED, 200), (PdfVariant.SCANNED, 300)]
+)
+async def test_each_variant_renders_at_its_measured_dpi(
+    fake_renderer: AcordRenderer,
+    world: World,
+    answers: dict[Any, Any],
+    variant: PdfVariant,
+    dpi: int,
+) -> None:
+    llm = ScriptedLLM(perfect_reader(answers))
+    ex = LlmFormExtractor(SETTINGS, llm_provider=llm)
+    name, spec, pdf = next(d for d in _docs(fake_renderer, world, variant))
+
+    await ex.extract(pdf, form=spec, variant=variant, idempotency_key=_key(name))
+
+    png = next(base64.b64decode(b["source"]["data"]) for b in blocks(llm.requests[0])
+               if b["type"] == "image")  # fmt: skip
+    # Bytes 16-20 of a PNG are its IHDR width; ACORD pages are US letter, 8.5 inches wide.
+    assert int.from_bytes(png[16:20]) == round(8.5 * dpi)
+
+
+async def test_the_instruction_carries_the_answer_schema(
+    fake_renderer: AcordRenderer, world: World, answers: dict[Any, Any]
+) -> None:
+    # Constrained decoding never shows the model the schema; the prompt must.
+    llm = ScriptedLLM(perfect_reader(answers))
+    ex = LlmFormExtractor(SETTINGS, llm_provider=llm)
+    docs = _docs(fake_renderer, world, PdfVariant.SCANNED)
+    name, spec, pdf = next(d for d in docs if "129" in d[0])
+
+    await ex.extract(pdf, form=spec, variant=PdfVariant.SCANNED, idempotency_key=_key(name))
+
+    schema = json.loads(blocks(llm.requests[0])[-1]["text"].split("JSON schema:\n", 1)[1])
+    assert "vehicles" in schema["properties"]
+
+
+async def test_vision_refuses_more_pages_than_the_context_holds(
+    fake_renderer: AcordRenderer, world: World, answers: dict[Any, Any]
+) -> None:
+    # Ollama silently drops the start of an over-long prompt; fail the read instead.
+    tiny = ModelsConfig.model_validate(
+        {
+            "tiers": {
+                "extract_vision": {
+                    "model": QWEN,
+                    "max_tokens": 1000,
+                    "context_window": 1000 + PAGE_TOKENS,
+                }
+            }
+        }
     )
-    await ex.extract(pdf, form=spec, variant=PdfVariant.FLATTENED, idempotency_key=_key(name))
-    text = "\n".join(b["text"] for b in blocks(llm.requests[0]))
-    assert "--- page 1 ---" in text
-    assert world.by_id(RIDGELINE).extract.vehicles[0].vin in text
+    llm = ScriptedLLM(perfect_reader(answers))
+    ex = LlmFormExtractor(SETTINGS, llm_provider=llm, models=tiny)
+    name, spec, pdf = next(
+        d for d in _docs(fake_renderer, world, PdfVariant.SCANNED)
+        if len(sorted_page_text(d[2])) > 1
+    )  # fmt: skip
+    with pytest.raises(ExtractionFailedError, match="context"):
+        await ex.extract(pdf, form=spec, variant=PdfVariant.SCANNED, idempotency_key=_key(name))
+    assert llm.requests == []
 
 
-# ── cascade ─────────────────────────────────────────────────────────────────────────────
-def _refuse_text(answers: dict[Any, Any]) -> ScriptedLLM:
+def _misread_first_vin(answers: dict[Any, Any]) -> ScriptedLLM:
     perfect = perfect_reader(answers)
 
-    def answer(req: LlmRequest, out: type[BaseModel]) -> BaseModel | None:
-        if any(b["type"] == "document" for b in blocks(req)):
-            return perfect(req, out)
-        return None
+    def answer(req: LlmRequest, out: type[BaseModel]) -> BaseModel:
+        data = perfect(req, out).model_dump()
+        data["vehicles"][0]["vin"] = data["vehicles"][0]["vin"][:-1]  # 16 characters
+        return out.model_validate(data)
 
     return ScriptedLLM(answer)
 
 
-async def test_flattened_escalates_to_vision_when_text_refuses(
+@pytest.mark.parametrize("variant", [PdfVariant.FLATTENED, PdfVariant.SCANNED])
+async def test_a_vin_the_page_does_not_confirm_gets_zero_confidence(
+    fake_renderer: AcordRenderer, world: World, answers: dict[Any, Any], variant: PdfVariant
+) -> None:
+    ex = LlmFormExtractor(SETTINGS, llm_provider=_misread_first_vin(answers))
+    name, spec, pdf = next(d for d in _docs(fake_renderer, world, variant) if "129" in d[0])
+
+    got = await ex.extract(pdf, form=spec, variant=variant, idempotency_key=_key(name))
+
+    low = {k: p.confidence for k, p in got.provenance.items() if p.confidence < 0.8}
+    assert (low, [e.split(" ")[0] for e in got.errors]) == (
+        {"vehicles[0].vin": 0.0},
+        ["vehicles[0].vin"],
+    )
+
+
+# ── dispatch ────────────────────────────────────────────────────────────────────────────
+async def test_flattened_goes_straight_to_vision(
     fake_renderer: AcordRenderer, world: World, answers: dict[Any, Any]
 ) -> None:
-    llm = _refuse_text(answers)
+    llm = ScriptedLLM(perfect_reader(answers))
     ex = VariantDispatchExtractor(SETTINGS, llm_provider=llm)
     assert isinstance(ex, DocumentExtractor)
     name, spec, pdf = _docs(fake_renderer, world, PdfVariant.FLATTENED)[0]
+
     got = await ex.extract(pdf, form=spec, variant=PdfVariant.FLATTENED, idempotency_key=_key(name))
-    assert got.path is ExtractionPath.VISION_LLM
-    assert got.values
-    assert len(got.cost_entries) == 2  # the failed text attempt is still billed
-    assert got.errors[0].startswith("text path failed")
-    assert [r.idempotency_key for r in llm.requests] == [_key(name), f"{_key(name)}.vision"]
 
-
-async def test_flattened_escalates_when_text_reads_too_little(
-    fake_renderer: AcordRenderer, world: World, answers: dict[Any, Any]
-) -> None:
-    perfect = perfect_reader(answers)
-
-    def sparse(req: LlmRequest, out: type[BaseModel]) -> BaseModel:
-        full = perfect(req, out)
-        if any(b["type"] == "document" for b in blocks(req)):
-            return full
-        return out.model_validate(
-            {**full.model_dump(), "vehicles": []}
-            | {k: "" for k, v in full.model_dump().items() if isinstance(v, str)}
-        )
-
-    name, spec, pdf = next(
-        d for d in _docs(fake_renderer, world, PdfVariant.FLATTENED) if "129" in d[0]
+    assert (got.path, [r.idempotency_key for r in llm.requests]) == (
+        ExtractionPath.VISION_LLM,
+        [_key(name)],
     )
-    llm = ScriptedLLM(sparse)
-    got = await VariantDispatchExtractor(SETTINGS, llm_provider=llm).extract(
-        pdf, form=spec, variant=PdfVariant.FLATTENED, idempotency_key=_key(name)
-    )
-    assert got.path is ExtractionPath.VISION_LLM
-    assert "complete; escalated to vision" in got.errors[0]
 
 
 async def test_scanned_vision_failure_is_partial_not_fatal(

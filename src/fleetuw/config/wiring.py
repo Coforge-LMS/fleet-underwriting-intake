@@ -1,9 +1,11 @@
-"""Composition root: the adapter behind each port, for ``ADAPTERS_PROFILE``.
+"""Composition root: the adapter behind each port, for the environment (``FLEETUW_ENV``).
 
-- ``test``: an in-memory store and no LLM, so nothing can reach a model (non-fillable PDFs
-  come back as failed extractions). Tests pass their own ``store`` / ``llm``.
-- ``local`` (compose, the extraction eval): MinIO, and the live LLM through LiteLLM (Qwen3-VL
-  on Ollama, ADR-016) behind PII redaction, metering and tracing.
+- ``onprem`` (compose, the extraction eval): MinIO, and the live LLM through LiteLLM (the
+  models in ``config/models/onprem.yaml``: Qwen3-VL on Ollama, ADR-016) behind PII
+  redaction, metering and tracing.
+- ``ADAPTERS_PROFILE=test`` overrides it: an in-memory store and no LLM, so nothing can reach
+  a model (non-fillable PDFs come back as failed extractions). Tests pass their own
+  ``store`` / ``llm``.
 """
 
 from dataclasses import dataclass

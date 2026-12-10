@@ -148,7 +148,7 @@ personas:
     csa: { percentiles: { UNSAFE_DRIVING: 38, CRASH_INDICATOR: 33, HOS_COMPLIANCE: 41, VEHICLE_MAINTENANCE: 55 } }
     loss: { years: 3, loss_ratio: "0.44" }
     defects: { declared_vehicles: 10, bad_check_digit_vehicle: 4 }
-    expected: { outcome: DECLINE, authority: AUTO, reason_codes: [KO_NON_ADMITTED_STATE], dq_flags: [DQ_VEHICLE_COUNT_MISMATCH, DQ_INVALID_VIN], e2e: [9], notes: "Scanned ACORD; 9 VINs vs 10 declared; vehicle 5 has a bad check digit; FL is not admitted." }
+    expected: { outcome: DECLINE, authority: AUTO, reason_codes: [KO_NON_ADMITTED_STATE], dq_flags: [DQ_VEHICLE_COUNT_MISMATCH, DQ_LOW_CONFIDENCE], e2e: [9], notes: "Scanned ACORD; 9 VINs vs 10 declared; vehicle 5 has a bad check digit, which a scan cannot tell from a misread (low confidence, not invalid); FL is not admitted." }
 
   - id: granite
     submission_id: SUB-2026-0009

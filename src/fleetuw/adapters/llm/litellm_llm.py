@@ -1,8 +1,8 @@
 """``LiteLLM``: every LLM call through ``litellm.acompletion`` (ADR-016).
 
-- Routing: a request names a model id (the pricing key); ``config/models.yaml`` maps it to a
-  LiteLLM model string (``deployment``), e.g. ``ollama_chat/qwen3-vl:8b-thinking`` locally.
-  Changing provider is a config change.
+- Routing: a request names a model id (the pricing key); ``config/models/<env>.yaml`` maps it
+  to a LiteLLM model string (``deployment``), e.g. ``ollama_chat/qwen3-vl:8b-instruct``
+  on-prem. Changing provider is a config change.
 - Messages: callers build provider-neutral blocks (``text``, base64 ``image``); they are
   translated to the OpenAI chat format here. A PDF ``document`` block is rejected: the
   configured vision models read images only. Prompt-cache hints are dropped.
@@ -11,14 +11,18 @@
 - Thinking models: the reasoning is not part of the answer. LiteLLM returns it separately
   (``reasoning_content``); a ``<think>`` block left in the content is stripped too. Reasoning
   spends ``max_tokens``: running out mid-reasoning is ``stop_reason="max_tokens"``.
-- Routing: the request's ``tier`` picks the deployment and ``context_window``. Ollama loads a
-  model with a 4096-token context unless told (and reloads it when the size changes); the
-  window is sent as ``num_ctx``.
+- Routing: the request's ``tier`` picks the deployment, ``temperature`` and
+  ``context_window``. Ollama loads a model with a 4096-token context unless told (and reloads
+  it when the size changes); the window is sent as ``num_ctx``.
+- Concurrency: at most ``max_concurrency`` calls are in flight, process-wide. Ollama answers
+  one request at a time; without the gate a queued call would spend its timeout waiting.
 - Errors map to ``LlmUnavailableError`` (retry) or ``LlmRequestError`` (do not retry; this
   includes any non-HTTP error LiteLLM raises, such as an unknown provider prefix). LiteLLM
   does not retry itself (``num_retries=0``): retries belong to the caller.
 """
 
+import asyncio
+import contextlib
 import logging
 import re
 import time
@@ -62,11 +66,13 @@ class LiteLLM:
     ) -> None:
         """``acompletion`` replaces ``litellm.acompletion`` (tests)."""
         self._settings = settings or get_settings()
-        if models is None and self._settings.models_file.exists():
-            models = ModelsConfig.from_yaml(self._settings.models_file)
+        if models is None and self._settings.models_path.exists():
+            models = ModelsConfig.from_yaml(self._settings.models_path)
         self._models = models
         self._acompletion = acompletion or litellm.acompletion
         self._schemas: dict[type[BaseModel], dict[str, Any]] = {}
+        limit = models.max_concurrency if models else None
+        self._gate = asyncio.Semaphore(limit) if limit else None
 
     @property
     def provider(self) -> str:
@@ -132,20 +138,23 @@ class LiteLLM:
             kwargs["api_key"] = s.llm_api_key.get_secret_value()
         if response_format is not None:
             kwargs["response_format"] = response_format
+        if tier and tier.temperature is not None:
+            kwargs["temperature"] = tier.temperature
         if tier and tier.context_window and _provider_of(deployment) == "ollama":
             kwargs["num_ctx"] = tier.context_window
-        start = time.monotonic()
-        try:
-            resp = await self._acompletion(**kwargs)
-        except openai.APIConnectionError as e:  # includes timeouts
-            raise LlmUnavailableError(f"LLM connection failed: {e}") from e
-        except openai.OpenAIError as e:
-            status = getattr(e, "status_code", None)
-            if isinstance(status, int) and (status >= 500 or status in _RETRYABLE_STATUS):
-                raise LlmUnavailableError(f"LLM returned {status}: {e}") from e
-            raise LlmRequestError(f"LLM returned {status}: {e}") from e
-        except Exception as e:  # e.g. ValueError for an unknown provider prefix
-            raise LlmRequestError(f"LLM call failed: {type(e).__name__}: {e}") from e
+        async with self._gate or contextlib.nullcontext():
+            start = time.monotonic()  # the timeout and latency start once a slot is free
+            try:
+                resp = await self._acompletion(**kwargs)
+            except openai.APIConnectionError as e:  # includes timeouts
+                raise LlmUnavailableError(f"LLM connection failed: {e}") from e
+            except openai.OpenAIError as e:
+                status = getattr(e, "status_code", None)
+                if isinstance(status, int) and (status >= 500 or status in _RETRYABLE_STATUS):
+                    raise LlmUnavailableError(f"LLM returned {status}: {e}") from e
+                raise LlmRequestError(f"LLM returned {status}: {e}") from e
+            except Exception as e:  # e.g. ValueError for an unknown provider prefix
+                raise LlmRequestError(f"LLM call failed: {type(e).__name__}: {e}") from e
         return resp, int((time.monotonic() - start) * 1000)
 
     def _tier(self, request: LlmRequest) -> ModelTier | None:

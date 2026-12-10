@@ -63,16 +63,24 @@ no prompts, completions or extracted values). The same logs also go to `docker c
 
 ## Extraction and the LLM
 
-Intake reads each PDF the cheapest way that works: AcroForm fields (fillable, 0 tokens) →
-text layer + LLM (flattened) → the PDF itself + LLM (scanned; not yet readable by Qwen,
-see below). Scans are identified by the
+Intake reads each PDF the cheapest way that works: AcroForm fields (fillable, 0 tokens), or
+one grayscale image per page + LLM (flattened at 200 dpi, scanned at 300). Scans are identified by the
 LLM from page-1 header/footer crops. Calls go through LiteLLM to the model each tier names in
-`config/models.yaml` (ADR-016). Adapters are chosen by `ADAPTERS_PROFILE`:
+`config/models/<env>.yaml` (ADR-016). `FLEETUW_ENV` names the environment and picks the
+adapters and that file:
 
-| Profile | Object store | LLM |
+| Environment | Object store | LLM |
 |---|---|---|
-| `test` (unit tests) | in memory | none bound; tests inject a scripted fake |
-| `local` (compose default, the eval) | MinIO | live: Qwen3-VL-8B-Thinking on the host's Ollama |
+| `onprem` (compose default, the eval) | MinIO | live: Qwen3-VL-8B-Instruct on the host's Ollama |
+| `ADAPTERS_PROFILE=test` (unit tests) | in memory | none bound; tests inject a scripted fake |
+
+`aws` (S3, Qwen3-VL-235B on Bedrock) is not built yet; `FLEETUW_ENV=aws` fails at start.
+
+**VINs are checked, not trusted.** A VIN the model read must appear in a flattened PDF's text
+layer, or, on a scan, be a valid VIN (17 characters, correct check digit). One that is not gets
+confidence 0: the report says `vehicles[N].vin …: not confirmed by the page; needs review`, and
+intake raises `DQ_LOW_CONFIDENCE` (not `DQ_INVALID_VIN`: a misread looks like a broker's typo),
+so the submission is referred to a person. There is no hosted fallback.
 
 ### Local LLM (Ollama)
 
@@ -81,7 +89,7 @@ Ollama runs on your Mac, outside Docker, so it can use the GPU. Once:
 ```bash
 brew install ollama
 ollama serve                       # or start the Ollama app
-ollama pull qwen3-vl:8b-thinking   # about 6.2 GB
+ollama pull qwen3-vl:8b-instruct   # about 6.2 GB; not qwen3-vl:8b, the Thinking build
 ```
 
 With `LLM_API_BASE` blank in `.env`, compose reaches Ollama at
@@ -91,15 +99,14 @@ lines: make reads `.env` too.
 
 Each tier's `context_window` is sent to Ollama as `num_ctx` (keep it the same for tiers that
 share a model, or Ollama reloads the model between them): without it Ollama loads the model
-with 4096 tokens of context and silently cuts a multi-page prompt. The model reasons before
-answering, and the reasoning spends `max_tokens`; if a tier runs out, the call returns no
-answer (`stop_reason` `max_tokens` in the log) and intake escalates or flags the document.
+with 4096 tokens of context and silently cuts a multi-page prompt. A page image costs about
+4000 tokens; a PDF with more pages than fit beside `max_tokens` fails its read ("do not fit
+the … context") instead of being cut, and is flagged.
 
-**Scanned PDFs are not read yet.** The vision path sends the PDF as a `document` block, and
-Qwen3-VL on Ollama reads only images, so the adapter rejects it: the document fails with
-`LlmRequestError: unsupported content block 'document'` in its report, and the rest of the
-submission is still processed. The same applies when a flattened PDF's text read escalates to
-vision. Turning scans into images is separate work.
+Ollama answers one request at a time, so `max_concurrency: 1` in the models file queues calls
+in the app; `LLM_TIMEOUT_S` counts only from the moment a call starts. On an Apple M5 (24 GB) a
+page takes 30–60 s and a typical package (125, 127, three 129s, a 163) about 9–11 minutes; the
+model needs about 12 GB with the 49152-token context.
 
 ### Evaluate
 
@@ -111,12 +118,16 @@ uv run fleetuw extraction eval --case SUB-2026-0008:scanned --max-usd 1   # one 
 The eval needs the cached blanks (`make fetch-acord`) and Ollama with the model pulled. It stops before
 the next call once the spend reaches `MAX_EVAL_USD` (default $5). The local model is priced at
 $0, so the cap matters only for a hosted model. Thresholds: fillable 100%, flattened ≥ 98%, scanned ≥ 95%, and VIN / date of birth /
-licence number exact. Run it by hand after changing a prompt, a field map or `models.yaml`: it is
+licence number exact. Run it by hand after changing a prompt, a field map or the models file: it is
 the only accuracy check, since no LLM responses are recorded and nothing runs it automatically.
+On-prem it takes about an hour. Expect scanned ≥ 95% and flattened about 99%, with the
+occasional VIN misread failing the key-field gate; each such VIN is flagged for review in
+intake (see above).
 
 **Prompts** are Markdown files in `config/prompts/`, named after the model tiers in
-`config/models.yaml`. `{placeholders}` are filled in by the code. `*.user.md` files are the
-instruction sent with the document. The dev override hot-reloads the API's source; after a prompt
+the models file. `{placeholders}` are filled in by the code; `extract.user.md` carries the
+answer's JSON schema (`{schema}`), which constrained decoding alone never shows the model.
+`*.user.md` files are the instruction sent with the document. The dev override hot-reloads the API's source; after a prompt
 edit, `docker compose restart api`, then rerun the eval.
 
 ## Troubleshooting
@@ -128,8 +139,10 @@ edit, `docker compose restart api`, then rerun the eval.
 | `inbox drop`: "blank missing or corrupt" | Run `make fetch-acord` (blanks come only from `.cache/acord`) |
 | `BudgetExceededError` during the eval | `MAX_EVAL_USD` reached. Raise the cap or run fewer `--case`s |
 | `intake … failed` with `LlmUnavailableError: LLM connection failed` in the API log | Ollama is not running or not reachable: `ollama serve`, check `curl localhost:11434/api/tags`, then clear `submissions-inbox/{SID}/` and drop again |
-| `LlmRequestError: LLM returned 404` in the API log | The model is not pulled: `ollama pull qwen3-vl:8b-thinking` |
-| Extraction `stop_reason=max_tokens` warnings, documents flagged `DQ_LOW_CONFIDENCE` | The model ran out of tokens while reasoning: raise the tier's `max_tokens` (and `context_window`) in `config/models.yaml` |
+| `LlmRequestError: LLM returned 404` in the API log | The model is not pulled: `ollama pull qwen3-vl:8b-instruct` |
+| Extraction `stop_reason=max_tokens` warnings, documents flagged `DQ_LOW_CONFIDENCE` | The answer ran past the tier's `max_tokens`: raise it (and `context_window`) in `config/models/onprem.yaml` |
+| `LlmUnavailableError: LLM connection failed … timed out` | A call ran longer than `LLM_TIMEOUT_S` once started: raise it, or check `ollama ps` for a model running on the CPU |
+| Settings fail at start: `env … Input should be 'onprem'` | `.env` still has `FLEETUW_ENV=local` (or `ADAPTERS_PROFILE=local`): set `FLEETUW_ENV=onprem` and delete `ADAPTERS_PROFILE` |
 | Inbox drop starts nothing | The package bytes are unchanged, so no PUT event fired. Delete `submissions-inbox/{SID}/` in the MinIO console and drop again; check `docker compose logs api` for `POST /events/minio` |
 | `intake {SID}/{run_id} failed` in the API log | The traceback follows in the same log (and in `telemetry/`); the report, if written, is at `artifacts/extraction/{SID}/{run_id}.report.json` |
 | An API restart while intake was running | Nothing to do: at start the API reruns every inbox manifest that has no report yet (`resuming intake {SID}/{run_id}` in the log) |

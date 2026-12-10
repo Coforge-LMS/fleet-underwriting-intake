@@ -1,8 +1,8 @@
 # Fleet Underwriting: Intake Agent
 
 The intake agent for commercial fleet auto submissions. A broker package lands in MinIO. Intake
-identifies each ACORD form, extracts it the cheapest way that works (AcroForm fields, then text
-plus an LLM, then the PDF itself plus the LLM), and writes a `SubmissionExtract` and a report back
+identifies each ACORD form, extracts it the cheapest way that works (AcroForm fields, or page
+images plus an LLM), and writes a `SubmissionExtract` and a report back
 to MinIO. Everything runs in Docker Compose.
 
 ```
@@ -51,6 +51,6 @@ make help
 |---|---|
 | The agent | `src/fleetuw/agents/intake.py` |
 | What intake tells the LLM | `config/prompts/*.md`, then `make extraction-eval` ([runbook](docs/runbook.md#evaluate)) |
-| Which model each step uses | `config/models.yaml` (LiteLLM model strings) |
+| Which model each step uses | `config/models/<env>.yaml` (LiteLLM model strings; `FLEETUW_ENV`) |
 | Which adapter backs a port | `src/fleetuw/config/wiring.py` |
 | ACORD editions and field maps | `config/acord/` |

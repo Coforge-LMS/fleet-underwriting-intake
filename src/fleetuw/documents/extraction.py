@@ -1,10 +1,12 @@
-"""Flat per-document values ↔ ``ReadResult``, and the completeness score that drives the
-text → vision cascade. Pure functions; the extractors and the assembler share them."""
+"""Flat per-document values ↔ ``ReadResult``, and the VIN check on LLM reads. Pure
+functions; the extractors and the assembler share them."""
 
-from collections.abc import Mapping
+import re
+from collections.abc import Mapping, Sequence
 from typing import Any
 
-from fleetuw.documents.fieldmap import FieldMap, ReadResult, parse_flat_path
+from fleetuw.documents.fieldmap import ReadResult, parse_flat_path
+from fleetuw.domain.vin import is_valid_vin, normalise_vin
 
 
 def _flatten(out: dict[str, Any], prefix: str, value: Any) -> None:
@@ -61,19 +63,24 @@ def to_read_result(
     return result
 
 
-def completeness(fmap: FieldMap, read: ReadResult) -> float:
-    """Share of the map's required values present: scalars once, group entries per row read."""
-    want = got = 0
-    flat = flat_values(read)
-    for e in fmap.entries:
-        if e.required and e.path is not None:
-            want += 1
-            got += any(k == e.path or k.startswith(f"{e.path}[") for k in flat)
-    for g in fmap.groups:
-        required = [e.path for e in g.entries if e.required and e.path is not None]
-        for item in read.items.get(g.path, {}).values():
-            item_flat: dict[str, Any] = {}
-            _flatten(item_flat, "", item)
-            want += len(required)
-            got += sum(1 for p in required if p in item_flat)
-    return 1.0 if want == 0 else got / want
+def unverified_vins(values: Mapping[str, Any], page_text: Sequence[str]) -> list[str]:
+    """Flat keys of the VINs an LLM read that the document does not confirm.
+
+    With a text layer (a flattened PDF) the VIN must appear in it as printed; without one (a
+    scan) it must be a valid VIN: 17 characters and a correct check digit. A model misreading
+    a scanned VIN looks exactly like a broker's typo, so neither is trusted unchecked.
+    """
+    text = "\n".join(page_text).upper()
+    has_text = bool(text.strip())
+
+    def printed(vin: str) -> bool:  # a whole token: a truncated read is not "printed"
+        return re.search(rf"(?<![A-Z0-9]){re.escape(vin)}(?![A-Z0-9])", text) is not None
+
+    return [
+        key
+        for key, value in values.items()
+        if key.endswith(".vin")
+        and isinstance(value, str)
+        and (vin := normalise_vin(value))
+        and not (printed(vin) if has_text else is_valid_vin(vin))
+    ]

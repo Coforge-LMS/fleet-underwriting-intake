@@ -30,7 +30,7 @@ def test_telemetry_is_a_no_op_without_an_endpoint() -> None:
 def test_enabled_telemetry_labels_spans_with_the_service() -> None:
     spans = InMemorySpanExporter()
     t = configure_telemetry(
-        make_settings(otel_service_name="api", env="test"),
+        make_settings(otel_service_name="api"),
         span_exporter=spans,
         log_exporter=InMemoryLogRecordExporter(),  # type: ignore[no-untyped-call]
         set_global=False,
@@ -43,7 +43,7 @@ def test_enabled_telemetry_labels_spans_with_the_service() -> None:
 
     (finished,) = spans.get_finished_spans()
     labels = finished.resource.attributes
-    assert (labels["service.name"], labels["deployment.environment"]) == ("api", "test")
+    assert (labels["service.name"], labels["deployment.environment"]) == ("api", "onprem")
 
 
 def test_fleetuw_logs_are_exported_with_the_trace_context() -> None:

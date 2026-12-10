@@ -1,0 +1,35 @@
+# On-prem models (FLEETUW_ENV=onprem; ADR-005, ADR-016). Calls go through LiteLLM.
+# Agents ask for a tier, never a model id, so swapping models is a config change.
+#   model:          model id (the pricing.yaml key)
+#   deployment:     LiteLLM model string the call is routed on (default: model)
+#   max_tokens:     output budget
+#   temperature:    sent when set. Qwen3-VL's own default is 1; 0 makes reads deterministic.
+#   context_window: context the model is loaded with (Ollama num_ctx; its default is 4096).
+#                   A page image is about 4300 tokens at 300 dpi (scans). Keep it equal across tiers
+#                   that share a model: Ollama reloads the model whenever num_ctx changes.
+# Qwen3-VL-8B-Instruct on the host's Ollama (`ollama pull qwen3-vl:8b-instruct`). Not the
+# Thinking build (`qwen3-vl:8b`): it ignores think=false and can reason past any budget.
+# Settings measured in the local Qwen3-VL eval (2026-12-09): 49152 context, 12288 output.
+tiers:
+  # Form/edition identification when the AcroForm signature and printed footer both fail.
+  classify:
+    model: qwen3-vl-8b-instruct
+    deployment: ollama_chat/qwen3-vl:8b-instruct
+    max_tokens: 4096
+    temperature: 0
+    context_window: 49152
+  # Flattened and scanned ACORD: one grayscale PNG per page (200 dpi flattened, 300 scanned) → structured output.
+  extract_vision:
+    model: qwen3-vl-8b-instruct
+    deployment: ollama_chat/qwen3-vl:8b-instruct
+    max_tokens: 12288
+    temperature: 0
+    context_window: 49152
+
+# Calls in flight at once. Ollama on one machine answers one request at a time; a queued call
+# would spend its LLM_TIMEOUT_S waiting.
+max_concurrency: 1
+
+# Provenance confidence recorded for fields read by the vision path (AcroForm is 1.0).
+confidence:
+  vision_llm: 0.8

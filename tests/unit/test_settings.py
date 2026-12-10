@@ -1,4 +1,7 @@
+from pathlib import Path
+
 import pytest
+from pydantic import ValidationError
 
 from fleetuw.config.settings import Settings
 
@@ -6,8 +9,30 @@ from fleetuw.config.settings import Settings
 def test_defaults_point_at_compose_service_names() -> None:
     s = Settings(_env_file=None)
     assert s.minio_endpoint == "minio:9000"
-    assert s.adapters_profile == "local"
+    assert s.adapters_profile is None
     assert s.otel_exporter_otlp_endpoint is None
+
+
+def test_the_environment_defaults_to_onprem_and_picks_its_models_file() -> None:
+    s = Settings(_env_file=None)
+    assert (s.env, s.models_path) == ("onprem", Path("config/models/onprem.yaml"))
+
+
+def test_fleetuw_env_is_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FLEETUW_ENV", "onprem")
+    assert Settings(_env_file=None).env == "onprem"
+
+
+def test_an_environment_without_adapters_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    # "aws" arrives with its adapters; until then it must not silently run on-prem ones.
+    monkeypatch.setenv("FLEETUW_ENV", "aws")
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)
+
+
+def test_models_file_overrides_the_environment_default() -> None:
+    s = Settings(_env_file=None, models_file=Path("elsewhere.yaml"))
+    assert s.models_path == Path("elsewhere.yaml")
 
 
 def test_env_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -29,7 +54,7 @@ def test_llm_defaults() -> None:
     assert s.llm_api_key is None
     assert s.llm_api_base is None
     assert s.llm_timeout_s == 600
-    assert s.models_file.name == "models.yaml"
+    assert s.models_file is None
     assert s.pricing_file.name == "pricing.yaml"
     assert str(s.max_eval_usd) == "5"
 

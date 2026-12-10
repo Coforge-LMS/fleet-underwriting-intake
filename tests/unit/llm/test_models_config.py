@@ -1,4 +1,4 @@
-"""config/models.yaml: model tiers per task (ADR-005, ADR-016)."""
+"""config/models/<env>.yaml: model tiers per task (ADR-005, ADR-016)."""
 
 import pytest
 
@@ -7,19 +7,30 @@ from fleetuw.llm.models import ModelsConfig, ModelsConfigError
 from tests.support.llm import QWEN, QWEN_OLLAMA
 from tests.support.paths import CONFIG
 
+ONPREM = CONFIG / "models" / "onprem.yaml"
 
-def test_repo_tiers_run_qwen_on_local_ollama() -> None:
-    cfg = ModelsConfig.from_yaml(CONFIG / "models.yaml")
-    assert set(cfg.tiers) == {"classify", "extract_text", "extract_vision"}
+
+def test_onprem_tiers_run_qwen_instruct_on_ollama() -> None:
+    cfg = ModelsConfig.from_yaml(ONPREM)
+    assert set(cfg.tiers) == {"classify", "extract_vision"}
     for tier in cfg.tiers.values():
         assert tier.model == QWEN
         assert tier.deployment == QWEN_OLLAMA
-        # The thinking model reasons before it answers, inside the same max_tokens budget.
-        assert tier.max_tokens >= 4096
+        assert tier.temperature == 0  # Qwen3-VL's default is 1
         assert tier.context_window is not None
         assert tier.context_window >= tier.max_tokens * 2
     # One size for the shared model: Ollama reloads it whenever num_ctx changes.
     assert len({t.context_window for t in cfg.tiers.values()}) == 1
+
+
+def test_onprem_sends_one_call_at_a_time() -> None:
+    # Ollama answers one request at a time; queued calls would time out waiting.
+    assert ModelsConfig.from_yaml(ONPREM).max_concurrency == 1
+
+
+def test_temperature_and_concurrency_are_optional() -> None:
+    cfg = ModelsConfig.model_validate({"tiers": {"t": {"model": QWEN, "max_tokens": 1}}})
+    assert (cfg.tier("t").temperature, cfg.max_concurrency) == (None, None)
 
 
 def test_context_window_is_optional() -> None:
@@ -50,18 +61,16 @@ def test_deployment_override_maps_back_to_the_model() -> None:
 
 
 def test_unknown_tier_is_a_clear_error() -> None:
-    cfg = ModelsConfig.from_yaml(CONFIG / "models.yaml")
+    cfg = ModelsConfig.from_yaml(ONPREM)
     with pytest.raises(ModelsConfigError, match="unknown model tier 'nope'"):
         cfg.tier("nope")
 
 
 def test_every_tier_model_is_priced() -> None:
-    cfg = ModelsConfig.from_yaml(CONFIG / "models.yaml")
+    cfg = ModelsConfig.from_yaml(ONPREM)
     pricing = Pricing.from_yaml(CONFIG / "pricing.yaml")
     assert {t.model for t in cfg.tiers.values()} <= pricing.models.keys()
 
 
-def test_provenance_confidence_per_llm_path() -> None:
-    cfg = ModelsConfig.from_yaml(CONFIG / "models.yaml")
-    assert cfg.confidence.text_llm == 0.9
-    assert cfg.confidence.vision_llm == 0.8
+def test_provenance_confidence_of_the_vision_path() -> None:
+    assert ModelsConfig.from_yaml(ONPREM).confidence.vision_llm == 0.8

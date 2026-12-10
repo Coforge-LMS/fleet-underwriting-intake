@@ -1,1 +1,1 @@
-"""Document adapters: ACORD form identification and the extraction cascade."""
+"""Document adapters: ACORD form identification and extraction (AcroForm or page images)."""

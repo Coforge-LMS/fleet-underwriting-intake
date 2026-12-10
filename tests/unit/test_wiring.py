@@ -23,9 +23,9 @@ def _chain(adapter: object) -> list[str]:
 
 
 @pytest.mark.parametrize(
-    ("profile", "store"), [("local", "MinioObjectStore"), ("test", "InMemoryObjectStore")]
+    ("profile", "store"), [(None, "MinioObjectStore"), ("test", "InMemoryObjectStore")]
 )
-def test_every_profile_builds_its_adapters(profile: str, store: str) -> None:
+def test_every_profile_builds_its_adapters(profile: str | None, store: str) -> None:
     adapters = wiring.build(make_settings(adapters_profile=profile))
     assert type(adapters.object_store).__name__ == store
     assert isinstance(adapters.object_store, ObjectStore)
@@ -34,7 +34,7 @@ def test_every_profile_builds_its_adapters(profile: str, store: str) -> None:
 
 
 def test_the_live_llm_is_redacted_metered_and_traced() -> None:
-    llm = wiring.llm_provider(make_settings(adapters_profile="local"))
+    llm = wiring.llm_provider(make_settings())
     assert _chain(llm) == ["TracedLLM", "MeteredLLM", "PiiRedactingLLM", "LiteLLM"]
 
 
@@ -58,5 +58,4 @@ async def test_extractor_and_identifier_call_the_given_llm(
     await adapters.document_extractor.extract(
         pdf, form=spec, variant=PdfVariant.SCANNED, idempotency_key=f"{key}.extract"
     )
-    asked = {item_of(r).rsplit(".", 1)[-1] for r in llm.requests}
-    assert {"identify", "extract"} <= asked | {i.removesuffix(".vision") for i in asked}
+    assert {item_of(r).rsplit(".", 1)[-1] for r in llm.requests} == {"identify", "extract"}

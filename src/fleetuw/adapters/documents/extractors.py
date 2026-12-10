@@ -1,21 +1,25 @@
-"""Document extractors: AcroForm (fillable), LLM text (flattened), LLM vision (scanned),
-and ``VariantDispatchExtractor``, the ``document_extractor`` binding that routes by variant
-and cascades text → vision when the text path fails or reads too little.
+"""Document extractors: AcroForm (fillable) and LLM vision (flattened and scanned), and
+``VariantDispatchExtractor``, the ``document_extractor`` binding that routes by variant.
+
+Flattened PDFs are read from page images too: in the local Qwen3-VL eval (2026-12-09) vision
+beat the text layer (98.9% vs 96.7%), which loses table geometry and swapped driver dates.
+The text layer still checks the VINs the model read (``unverified_vins``).
 
 All paths end in the same ``read_values`` over the same field map, so a date or an amount is
 normalised identically whichever way it was read.
 """
 
-import base64
+import json
 import logging
-from enum import StrEnum
+from collections.abc import Collection
 from typing import Any, Final
 
 from fleetuw.config.settings import Settings, get_settings
 from fleetuw.contracts.cost import CostEntry, CostSummary
 from fleetuw.documents import acroform
-from fleetuw.documents.extraction import completeness, flat_values, to_read_result
+from fleetuw.documents.extraction import flat_values, unverified_vins
 from fleetuw.documents.fieldmap import FieldMap, ReadResult, read_values
+from fleetuw.documents.identify import PAGE_DPI, PAGE_TOKENS, page_pngs, png_block
 from fleetuw.documents.inventory import FieldInventory
 from fleetuw.documents.llm_schema import output_model_for, to_acro_fields
 from fleetuw.documents.package import AcordMaps
@@ -29,9 +33,11 @@ from fleetuw.ports.llm import LLMProvider, LlmRequest
 
 log = logging.getLogger(__name__)
 
-COMPLETENESS_THRESHOLD: Final = 0.9
+TIER: Final = "extract_vision"
 #: Paths whose values are personal data the LLM must read (so they are not redacted).
 PII_TARGETS: Final = ("date_of_birth", "license.number")
+#: Confidence of a VIN the page does not confirm: below the DQ threshold, so a person checks it.
+UNVERIFIED_CONFIDENCE: Final = 0.0
 
 
 class _Forms:
@@ -65,6 +71,7 @@ def _extraction(
     *,
     cost_entries: list[CostEntry] | None = None,
     errors: list[str] | None = None,
+    unverified: Collection[str] = (),
 ) -> DocumentExtraction:
     ref = DocumentRef(form=spec.form, edition=spec.edition)
     provenance = {
@@ -72,7 +79,7 @@ def _extraction(
             document=ref.model_copy(update={"page": pages.get(source)}),
             path=path,
             source_field=source,
-            confidence=confidence,
+            confidence=UNVERIFIED_CONFIDENCE if flat in unverified else confidence,
         )
         for flat, source in read.provenance.items()
     }
@@ -108,72 +115,63 @@ class AcroFormExtractor:
         return await acroform.on_pdf_thread(self._extract, pdf, form)
 
 
-class LlmMode(StrEnum):
-    TEXT = "text"
-    VISION = "vision"
-
-
 class LlmFormExtractor:
-    """Flattened (text layer) or scanned (PDF vision) forms, answered against the map's
-    structured-output model and decoded by ``read_values``."""
+    """Flattened and scanned forms: one image per page, answered against the map's
+    structured-output model and decoded by ``read_values``. A VIN the page does not confirm
+    gets confidence 0, so intake flags it for a person to check."""
 
     def __init__(
         self,
         settings: Settings | None = None,
         *,
         llm_provider: LLMProvider,
-        mode: LlmMode,
         registry: AcordFormRegistry | None = None,
         models: ModelsConfig | None = None,
     ) -> None:
         s = settings or get_settings()
         self._forms = _Forms(s, registry)
         self._llm = llm_provider
-        self._mode = mode
-        self._tier = f"extract_{mode.value}"
-        self._models = models or ModelsConfig.from_yaml(s.models_file)
-        self._system = load_prompt(s, self._tier)
+        self._models = models or ModelsConfig.from_yaml(s.models_path)
+        self._system = load_prompt(s, TIER)
         self._ask = load_prompt(s, "extract.user")
 
-    @property
-    def path(self) -> ExtractionPath:
-        return ExtractionPath.TEXT_LLM if self._mode is LlmMode.TEXT else ExtractionPath.VISION_LLM
+    @staticmethod
+    def _inputs(pdf: bytes, variant: PdfVariant) -> tuple[list[dict[str, Any]], list[str]]:
+        """The page images, and the text layer VINs are checked against (blank for a scan)."""
+        pngs = page_pngs(pdf, dpi=PAGE_DPI[variant])
+        return [png_block(png) for png in pngs], sorted_page_text(pdf)
 
-    def _content(self, pdf: bytes) -> list[dict[str, Any]]:
-        if self._mode is LlmMode.VISION:
-            data = base64.standard_b64encode(pdf).decode()
-            source = {"type": "base64", "media_type": "application/pdf", "data": data}
-            return [
-                {"type": "document", "source": source},
-                {"type": "text", "text": self._ask},
-            ]
-        pages = sorted_page_text(pdf)
-        if not any(p.strip() for p in pages):
-            raise ExtractionFailedError("no text layer")
-        blocks = [
-            {"type": "text", "text": f"--- page {i} ---\n{text.strip()}"}
-            for i, text in enumerate(pages, start=1)
-        ]
-        return [*blocks, {"type": "text", "text": self._ask}]
+    @staticmethod
+    def _check_fits(pages: int, window: int | None, max_tokens: int) -> None:
+        """Fail a read whose page images cannot fit the context: Ollama would silently drop the
+        start of the prompt (the system prompt included) and still answer."""
+        if window and pages * PAGE_TOKENS > window - max_tokens:
+            raise ExtractionFailedError(
+                f"{pages} pages (~{pages * PAGE_TOKENS} tokens) do not fit the {window}-token "
+                f"context with {max_tokens} reserved for the answer"
+            )
 
     async def extract(
         self, pdf: bytes, *, form: AcordFormSpec, variant: PdfVariant, idempotency_key: str
     ) -> DocumentExtraction:
         fmap = self._forms.map_for(form)
         model = output_model_for(fmap)
-        tier = self._models.tier(self._tier)
+        tier = self._models.tier(TIER)
         reads_pii = any(
             e.path and e.path.endswith(PII_TARGETS)
             for e in [*fmap.entries, *(e for g in fmap.groups for e in g.entries)]
         )
+        images, text = await acroform.on_pdf_thread(self._inputs, pdf, variant)
+        self._check_fits(len(images), tier.context_window, tier.max_tokens)
+        # The schema goes in the prompt: constrained decoding (Ollama ``format``) never shows
+        # the model its field descriptions. Worth +9 points on a scanned page in the local eval.
+        ask = self._ask.format(schema=json.dumps(model.model_json_schema()))
         request = LlmRequest(
             model=tier.model,
             system=self._system.format(form=form.form, title=form.title, edition=form.edition),
-            messages=[
-                {"role": "user", "content": await acroform.on_pdf_thread(self._content, pdf)}
-            ],
+            messages=[{"role": "user", "content": [*images, {"type": "text", "text": ask}]}],
             max_tokens=tier.max_tokens,
-            tier=self._tier,
+            tier=TIER,
             idempotency_key=idempotency_key,
             redact_pii=not reads_pii,
         )
@@ -181,28 +179,29 @@ class LlmFormExtractor:
         entries = [result.cost] if result.cost is not None else []
         if result.value is None:
             raise ExtractionFailedError(
-                f"{self._mode.value} path: no answer (stop_reason={result.stop_reason})",
-                cost_entries=entries,
+                f"no answer (stop_reason={result.stop_reason})", cost_entries=entries
             )
         fields, errors = to_acro_fields(fmap, result.value)
-        conf = self._models.confidence
-        confidence = conf.text_llm if self._mode is LlmMode.TEXT else conf.vision_llm
         read = read_values(fmap, fields)
+        values = flat_values(read)
+        unverified = unverified_vins(values, text)
+        errors += [f"{k} {values[k]}: not confirmed by the page; needs review" for k in unverified]
         return _extraction(
             read,
             form,
-            self.path,
-            confidence,
+            ExtractionPath.VISION_LLM,
+            self._models.confidence.vision_llm,
             self._forms.pages(form),
             cost_entries=entries,
             errors=errors,
+            unverified=unverified,
         )
 
 
 class VariantDispatchExtractor:
-    """``document_extractor``: fillable → AcroForm; flattened → text, escalating to vision
-    on failure or low completeness; scanned → vision. A failed vision read returns an empty
-    extraction with an error (the intake raises ``DQ_LOW_CONFIDENCE``), never an exception."""
+    """``document_extractor``: fillable → AcroForm; flattened and scanned → page images and
+    the LLM. A failed read returns an empty extraction with an error (the intake raises
+    ``DQ_LOW_CONFIDENCE``), never an exception."""
 
     def __init__(
         self,
@@ -211,81 +210,37 @@ class VariantDispatchExtractor:
         llm_provider: LLMProvider | None = None,
         registry: AcordFormRegistry | None = None,
         models: ModelsConfig | None = None,
-        threshold: float = COMPLETENESS_THRESHOLD,
     ) -> None:
         s = settings or get_settings()
         reg = registry or AcordFormRegistry.from_yaml(s.config_dir / "acord" / "forms.yaml")
         self._acro = AcroFormExtractor(s, registry=reg)
-        self._forms = _Forms(s, reg)
-        self._threshold = threshold
-        self._text: LlmFormExtractor | None = None
-        self._vision: LlmFormExtractor | None = None
+        self._llm: LlmFormExtractor | None = None
         if llm_provider is not None:
-            m = models or ModelsConfig.from_yaml(s.models_file)
-            kw: dict[str, Any] = {"llm_provider": llm_provider, "registry": reg, "models": m}
-            self._text = LlmFormExtractor(s, mode=LlmMode.TEXT, **kw)
-            self._vision = LlmFormExtractor(s, mode=LlmMode.VISION, **kw)
+            self._llm = LlmFormExtractor(s, llm_provider=llm_provider, registry=reg, models=models)
 
     async def extract(
         self, pdf: bytes, *, form: AcordFormSpec, variant: PdfVariant, idempotency_key: str
     ) -> DocumentExtraction:
-        kw: dict[str, Any] = {"form": form, "variant": variant}
+        kw: dict[str, Any] = {"form": form, "variant": variant, "idempotency_key": idempotency_key}
         if variant is PdfVariant.FILLABLE:
-            return await self._acro.extract(pdf, idempotency_key=idempotency_key, **kw)
-        if self._text is None or self._vision is None:
-            return self._empty(form, variant, ["no LLM bound for a non-fillable PDF"], [])
-        spent: list[CostEntry] = []
-        notes: list[str] = []
-        if variant is PdfVariant.FLATTENED:
-            try:
-                got = await self._text.extract(pdf, idempotency_key=idempotency_key, **kw)
-            except ExtractionFailedError as e:
-                spent += e.cost_entries
-                notes.append(f"text path failed ({e}); escalated to vision")
-            else:
-                fmap = self._forms.map_for(form)
-                score = completeness(fmap, _as_read(fmap, got))
-                if score >= self._threshold:
-                    return got
-                spent += got.cost_entries
-                notes.append(f"text path {score:.0%} complete; escalated to vision")
-            idempotency_key = f"{idempotency_key}.vision"
+            return await self._acro.extract(pdf, **kw)
+        if self._llm is None:
+            return _empty(form, variant, ["no LLM bound for a non-fillable PDF"], [])
         try:
-            got = await self._vision.extract(pdf, idempotency_key=idempotency_key, **kw)
+            return await self._llm.extract(pdf, **kw)
         except ExtractionFailedError as e:
-            return self._empty(form, variant, [*notes, f"vision path failed ({e})"],
-                               [*spent, *e.cost_entries])  # fmt: skip
-        if not spent and not notes:
-            return got
-        entries = [*spent, *got.cost_entries]
-        return got.model_copy(
-            update={
-                "cost_entries": entries,
-                "cost": CostSummary.of(entries),
-                "errors": [*notes, *got.errors],
-            }
-        )
-
-    def _empty(
-        self, form: AcordFormSpec, variant: PdfVariant, errors: list[str], entries: list[CostEntry]
-    ) -> DocumentExtraction:
-        log.warning("ACORD %s (%s) %s: %s", form.form, form.edition, variant, "; ".join(errors))
-        path = (
-            ExtractionPath.TEXT_LLM
-            if variant is PdfVariant.FLATTENED
-            else ExtractionPath.VISION_LLM
-        )
-        return DocumentExtraction(
-            path=path,
-            values={},
-            provenance={},
-            cost=CostSummary.of(entries),
-            cost_entries=entries,
-            errors=errors,
-        )
+            return _empty(form, variant, [f"vision path failed ({e})"], e.cost_entries)
 
 
-def _as_read(fmap: FieldMap, got: DocumentExtraction) -> ReadResult:
-    groups = {g.path for g in fmap.groups}
-    sources = {k: p.source_field or "" for k, p in got.provenance.items()}
-    return to_read_result(got.values, sources, groups)
+def _empty(
+    form: AcordFormSpec, variant: PdfVariant, errors: list[str], entries: list[CostEntry]
+) -> DocumentExtraction:
+    log.warning("ACORD %s (%s) %s: %s", form.form, form.edition, variant, "; ".join(errors))
+    return DocumentExtraction(
+        path=ExtractionPath.VISION_LLM,
+        values={},
+        provenance={},
+        cost=CostSummary.of(entries),
+        cost_entries=entries,
+        errors=errors,
+    )

@@ -71,6 +71,28 @@ async def test_coastal_flags_count_mismatch_and_bad_vin(
     assert report.details[DqFlag.DQ_VEHICLE_COUNT_MISMATCH] == ["9 vehicles scheduled, 10 declared"]
 
 
+async def test_an_unconfirmed_bad_vin_is_low_confidence_not_invalid(
+    fake_renderer: AcordRenderer, world: World, maps: AcordMaps
+) -> None:
+    # The LLM path gives a VIN the page does not confirm confidence 0: it may be a misread,
+    # so a person checks it (DQ_LOW_CONFIDENCE) rather than the broker being blamed.
+    out = await _assembly(fake_renderer, world, "SUB-2026-0008")
+    assert out.extract is not None
+    bad = next(i for i, v in enumerate(out.extract.vehicles) if v.vin_issues)
+    key = f"vehicles[{bad}].vin"
+    unconfirmed = out.extract.provenance[key].model_copy(update={"confidence": 0.0})
+    extract = out.extract.model_copy(
+        update={"provenance": {**out.extract.provenance, key: unconfirmed}}
+    )
+
+    report = dq_checks(extract, _maps(maps))
+
+    assert (report.flags, report.details[DqFlag.DQ_LOW_CONFIDENCE]) == (
+        [DqFlag.DQ_VEHICLE_COUNT_MISMATCH, DqFlag.DQ_LOW_CONFIDENCE],
+        [f"{key} (0.00)"],
+    )
+
+
 async def test_a_rejected_value_is_dropped_not_fatal(
     fake_renderer: AcordRenderer, world: World, maps: AcordMaps
 ) -> None:

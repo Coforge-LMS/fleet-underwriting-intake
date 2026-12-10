@@ -81,13 +81,12 @@ def perfect_reader(
     answers: dict[tuple[str, str], tuple[Any, dict[str, Any]]],
 ) -> Callable[[LlmRequest, type[BaseModel]], BaseModel]:
     """Answers extraction requests from the fill values: ``answers[(sid, filename)] =
-    (field_map, acroform_values)``. Keys look like ``SID:stage:acord129_p1.pdf.extract``
-    (an escalation adds ``.vision``)."""
+    (field_map, acroform_values)``. Keys look like ``SID:stage:acord129_p1.pdf.extract``."""
     from fleetuw.documents.llm_schema import from_acro_fields
 
     def answer(request: LlmRequest, _out: type[BaseModel]) -> BaseModel:
         sid, _stage, item = parse_idempotency_key(request.idempotency_key)
-        filename = item.removesuffix(".vision").removesuffix(".extract")
+        filename = item.removesuffix(".extract")
         fmap, values = answers[(sid, filename)]
         return from_acro_fields(fmap, values)
 

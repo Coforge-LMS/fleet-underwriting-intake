@@ -6,8 +6,8 @@ from typing import Any
 import litellm
 from pydantic import BaseModel
 
-QWEN = "qwen3-vl-8b-thinking"
-QWEN_OLLAMA = "ollama_chat/qwen3-vl:8b-thinking"
+QWEN = "qwen3-vl-8b-instruct"
+QWEN_OLLAMA = "ollama_chat/qwen3-vl:8b-instruct"
 
 
 class Answer(BaseModel):
