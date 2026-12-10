@@ -160,3 +160,28 @@ def test_intake_run_exits_1_when_intake_fails(monkeypatch: pytest.MonkeyPatch) -
     result = runner.invoke(app, ["intake", "run", "SUB-2026-0002"])
     assert result.exit_code == 1
     assert "no usable extract" in result.output
+
+
+def test_intake_run_exits_3_on_an_unexpected_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    # 1 means "intake failed, read the report"; a crash (no report written) needs its own code.
+    _intake_cli(monkeypatch, _Agent(error=RuntimeError("AccessDenied: bedrock:InvokeModel")))
+    result = runner.invoke(app, ["intake", "run", "SUB-2026-0002"])
+    assert result.exit_code == 3, result.output
+    assert "AccessDenied: bedrock:InvokeModel" in result.output
+
+
+def test_intake_run_explains_a_manifest_it_may_not_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Without s3:ListBucket, S3 answers a HEAD on a missing key with 403, not 404.
+    agent = _Agent()
+    store = _intake_cli(monkeypatch, agent)
+
+    async def denied(bucket: str, key: str) -> None:
+        raise PermissionError(f"AccessDenied: HeadObject {bucket}/{key}")
+
+    monkeypatch.setattr(store, "stat", denied)
+    result = runner.invoke(app, ["intake", "run", "SUB-2026-0002"])
+
+    assert result.exit_code == 3, result.output
+    assert "SUB-2026-0002/manifest.json" in result.output
+    assert "s3:ListBucket" in result.output
+    assert agent.runs == []
