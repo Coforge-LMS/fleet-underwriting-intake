@@ -68,6 +68,8 @@ known-first-party = ["fleetuw", "tests"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101", "S105", "S106", "S310", "S603", "S607"]
+# Stand-ins for boto3 clients take AWS's own argument names (Bucket, QueueUrl, …).
+"tests/support/aws.py" = ["N803"]
 
 # ── mypy ──────────────────────────────────────────────────────────────────────
 [tool.mypy]

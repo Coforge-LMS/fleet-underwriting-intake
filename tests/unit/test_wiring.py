@@ -33,6 +33,51 @@ def test_every_profile_builds_its_adapters(profile: str | None, store: str) -> N
     assert isinstance(adapters.document_extractor, DocumentExtractor)
 
 
+def test_aws_stores_in_s3_with_the_same_llm_chain(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "test")  # boto3 builds a client without calling
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "test")
+    settings = make_settings(env="aws", aws_region="us-east-1")
+    store = wiring.object_store(settings)
+    assert type(store).__name__ == "S3ObjectStore"
+    assert isinstance(store, ObjectStore)
+    llm = wiring.llm_provider(settings)
+    assert _chain(llm) == ["TracedLLM", "MeteredLLM", "PiiRedactingLLM", "LiteLLM"]
+    assert getattr(_inner(llm), "provider", None) == "bedrock"
+
+
+def test_aws_reads_the_inbox_queue_from_sqs(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "test")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "test")
+    from fleetuw.ports.queue import MessageQueue
+
+    url = "https://sqs.us-east-1.amazonaws.com/111122223333/fleetuw-intake"
+    queue = wiring.inbox_queue(make_settings(env="aws", intake_queue_url=url))
+    assert type(queue).__name__ == "SqsQueue"
+    assert isinstance(queue, MessageQueue)
+
+
+def test_aws_without_a_queue_url_is_a_clear_error() -> None:
+    with pytest.raises(ValueError, match="INTAKE_QUEUE_URL"):
+        wiring.inbox_queue(make_settings(env="aws"))
+
+
+def test_the_test_profile_queue_is_in_memory() -> None:
+    assert type(wiring.inbox_queue(make_settings(adapters_profile="test"))).__name__ == (
+        "InMemoryQueue"
+    )
+
+
+def test_onprem_has_no_queue_it_has_the_webhook() -> None:
+    with pytest.raises(ValueError, match="webhook"):
+        wiring.inbox_queue(make_settings(env="onprem"))
+
+
+def _inner(adapter: object) -> object:
+    while getattr(adapter, "inner", None) is not None:
+        adapter = adapter.inner  # type: ignore[attr-defined]
+    return adapter
+
+
 def test_the_live_llm_is_redacted_metered_and_traced() -> None:
     llm = wiring.llm_provider(make_settings())
     assert _chain(llm) == ["TracedLLM", "MeteredLLM", "PiiRedactingLLM", "LiteLLM"]
