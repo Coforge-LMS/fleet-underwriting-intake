@@ -23,7 +23,6 @@ from opentelemetry.trace import Span
 from pydantic import BaseModel, ConfigDict, Field
 
 from fleetuw.config.infra import ARTIFACTS_BUCKET, INBOX_BUCKET
-from fleetuw.config.settings import Settings
 from fleetuw.contracts.activities import IntakeInput, IntakeResult
 from fleetuw.contracts.cost import CostEntry, CostSummary
 from fleetuw.contracts.errors import PermanentStageError
@@ -222,9 +221,15 @@ class IntakeAgent:
             )
         pdfs = [f for f in manifest.files if f.kind is FileKind.PDF]
         sheets = [f for f in manifest.files if f.kind is FileKind.SPREADSHEET]
-        results = await asyncio.gather(
-            *(self._document(inp, self._ref(inp.manifest_ref, f), f.name) for f in pdfs)
-        )
+        try:  # unlike gather, a failure cancels the documents still running
+            async with asyncio.TaskGroup() as tg:
+                tasks = [
+                    tg.create_task(self._document(inp, self._ref(inp.manifest_ref, f), f.name))
+                    for f in pdfs
+                ]
+        except* Exception as group:
+            raise group.exceptions[0] from None  # callers handle the error itself
+        results = [t.result() for t in tasks]
         spent = [e for _, _, entries in results for e in entries]
         sources = [
             SourceDocument(r.name, self._ref(inp.manifest_ref, f).key, got)
@@ -295,19 +300,3 @@ class IntakeAgent:
             driver_count=len(extract.drivers),
             cost=cost,
         )
-
-
-def build(
-    settings: Settings,
-    object_store: ObjectStore,
-    form_identifier: FormIdentifier,
-    document_extractor: DocumentExtractor,
-) -> IntakeAgent:
-    registry = AcordFormRegistry.from_yaml(settings.config_dir / "acord" / "forms.yaml")
-    return IntakeAgent(
-        object_store=object_store,
-        form_identifier=form_identifier,
-        document_extractor=document_extractor,
-        registry=registry,
-        maps=AcordMaps.load(settings.config_dir / "acord", registry),
-    )

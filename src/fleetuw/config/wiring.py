@@ -1,8 +1,8 @@
 """Composition root: the adapter behind each port, for the environment (``FLEETUW_ENV``).
 
-- ``onprem`` (compose, the extraction eval): MinIO, and the live LLM through LiteLLM (the
-  models in ``config/models/onprem.yaml``: Qwen3-VL on Ollama, ADR-016) behind PII
-  redaction, metering and tracing.
+- ``onprem`` (compose, the extraction eval): MinIO through the same boto3 store as S3, and
+  the live LLM through LiteLLM (the models in ``config/models/onprem.yaml``: Qwen3-VL on
+  Ollama, ADR-016) behind PII redaction, metering and tracing.
 - ``aws`` (intake on Fargate): S3 through boto3, and the
   same LiteLLM chain routed to Qwen3-VL on Bedrock (``config/models/aws.yaml``). Credentials
   come from the ECS task role; nothing secret is configured.
@@ -19,8 +19,8 @@ from fleetuw.adapters.llm.decorators import MeteredLLM, PiiRedactingLLM
 from fleetuw.adapters.llm.litellm_llm import LiteLLM
 from fleetuw.adapters.memory import InMemoryObjectStore
 from fleetuw.adapters.storage.s3_boto import S3ObjectStore
-from fleetuw.adapters.storage.s3_minio import MinioObjectStore
 from fleetuw.config.settings import Settings
+from fleetuw.documents.package import AcordMaps
 from fleetuw.domain.acord import AcordFormRegistry
 from fleetuw.observability.tracing import TracedLLM
 from fleetuw.ports import DocumentExtractor, FormIdentifier, LLMProvider, ObjectStore
@@ -29,9 +29,7 @@ from fleetuw.ports import DocumentExtractor, FormIdentifier, LLMProvider, Object
 def object_store(settings: Settings) -> ObjectStore:
     if settings.adapters_profile == "test":
         return InMemoryObjectStore()
-    if settings.env == "aws":
-        return S3ObjectStore(settings=settings)
-    return MinioObjectStore(settings=settings)
+    return S3ObjectStore(settings=settings)  # S3 or MinIO, by settings.env
 
 
 def llm_provider(settings: Settings) -> LLMProvider | None:
@@ -46,6 +44,9 @@ class Adapters:
     object_store: ObjectStore
     form_identifier: FormIdentifier
     document_extractor: DocumentExtractor
+    # Loaded once here and shared, with the extractors and the intake agent.
+    registry: AcordFormRegistry
+    maps: AcordMaps
 
 
 def build(
@@ -54,8 +55,13 @@ def build(
     """Every port's adapter; ``store`` / ``llm`` replace the profile's (tests, the eval)."""
     llm = llm or llm_provider(settings)
     registry = AcordFormRegistry.from_yaml(settings.config_dir / "acord" / "forms.yaml")
+    maps = AcordMaps.load(settings.config_dir / "acord", registry)
     return Adapters(
         object_store=store or object_store(settings),
         form_identifier=AcordFormIdentifier(settings, llm_provider=llm, registry=registry),
-        document_extractor=VariantDispatchExtractor(settings, llm_provider=llm, registry=registry),
+        document_extractor=VariantDispatchExtractor(
+            settings, llm_provider=llm, registry=registry, maps=maps
+        ),
+        registry=registry,
+        maps=maps,
     )

@@ -1,5 +1,6 @@
 """IntakeAgent end to end on in-memory adapters: fillable, flattened and scanned packages."""
 
+import asyncio
 import hashlib
 import io
 import json
@@ -298,3 +299,38 @@ async def test_a_failed_extract_write_leaves_no_report_so_the_run_resumes(
     assert (
         await rig.store.stat(ARTIFACTS_BUCKET, f"extraction/{RIDGELINE}/run-1.report.json") is None
     )
+
+
+class _FirstPdfFailsOthersHang(InMemoryObjectStore):
+    def __init__(self, first_pdf: str) -> None:
+        super().__init__()
+        self.first_pdf = first_pdf
+        self.cancelled: list[str] = []
+
+    async def get_bytes(self, ref: ObjectRef) -> bytes:
+        name = ref.key.rsplit("/", 1)[-1]
+        if not name.endswith(".pdf"):
+            return await super().get_bytes(ref)
+        if name == self.first_pdf:
+            raise ObjectIntegrityError(f"{ref.uri} changed since the ref was issued")
+        try:
+            await asyncio.sleep(3600)
+        except asyncio.CancelledError:
+            self.cancelled.append(name)
+            raise
+        return b""  # pragma: no cover
+
+
+async def test_a_run_that_fails_stops_its_other_documents(
+    world: World, maps: AcordMaps, fake_renderer: AcordRenderer, llm_answers: dict[Any, Any]
+) -> None:
+    # Otherwise they keep reading (and paying for LLM calls) after the run has failed.
+    files = _package(world, fake_renderer, RIDGELINE)
+    pdfs = [n for n in files if n.endswith(".pdf")]
+    rig = Rig(scripted_reader(llm_answers), maps, _FirstPdfFailsOthersHang(pdfs[0]))
+    ref = await rig.drop(files, RIDGELINE)
+    with pytest.raises(ObjectIntegrityError):
+        await asyncio.wait_for(rig.agent.run(rig.input(RIDGELINE, ref)), timeout=10)
+    await asyncio.sleep(0)
+    assert isinstance(rig.store, _FirstPdfFailsOthersHang)
+    assert rig.store.cancelled  # documents that were mid-read were stopped

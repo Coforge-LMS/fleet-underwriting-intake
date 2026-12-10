@@ -9,8 +9,8 @@ collector exports. A production carrier would use AWS S3 or an equivalent, so th
 only on the S3 API.
 
 ## Decision
-Use **MinIO** behind the `ObjectStore` port (`adapters/storage/s3_minio.py`; tests use the
-in-memory adapter).
+Use **MinIO** behind the `ObjectStore` port (`adapters/storage/s3_boto.py`, the same boto3 store as
+Amazon S3, pointed at MinIO; tests use the in-memory adapter).
 - Three buckets, listed in `config/infra.py` and created by the `minio-init` job:
   `submissions-inbox`, `artifacts` and `telemetry`.
 - A bucket notification on `submissions-inbox` for a PUT of `*manifest.json` calls the API

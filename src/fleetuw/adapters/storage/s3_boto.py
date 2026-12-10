@@ -1,12 +1,14 @@
-"""ObjectStore over Amazon S3 with boto3 (FLEETUW_ENV=aws).
+"""ObjectStore over the S3 API with boto3: Amazon S3 (FLEETUW_ENV=aws) or MinIO (onprem), ADR-004.
 
-Same behaviour as ``MinioObjectStore``: the sha256 of every object is stored as user metadata
-(``x-amz-meta-sha256``), so ``stat`` returns a content-pinned ref without downloading, and
-reads are checked against the ref. Two differences:
+The sha256 of every object is stored as user metadata (``x-amz-meta-sha256``), so ``stat``
+returns a content-pinned ref without downloading, a put of identical bytes can be skipped
+(seeding is idempotent), and reads are checked against the ref.
 
-- Credentials: none are configured. boto3 finds them itself: the ECS task role on Fargate,
-  your AWS CLI login on a laptop. From a private subnet, requests reach S3 through the S3
-  gateway endpoint, with no internet route.
+- MinIO (onprem): the endpoint and keys come from the ``MINIO_*`` settings, with path-style
+  addressing (``http://minio:9000/<bucket>``), since MinIO has no per-bucket host names.
+- Credentials on AWS: none are configured. boto3 finds them itself: the ECS task role on
+  Fargate, your AWS CLI login on a laptop. From a private subnet, requests reach S3 through
+  the S3 gateway endpoint, with no internet route.
 - Bucket names: S3 names are global, so the logical names in ``fleetuw.config.infra``
   (``submissions-inbox``, ``artifacts``) are stored as ``<S3_BUCKET_PREFIX><name>``. Every
   ``ObjectRef`` keeps the logical name, so the agent's code and artifacts are the same on
@@ -26,6 +28,7 @@ from collections.abc import Mapping
 from typing import Any
 
 import boto3
+from botocore.config import Config
 from botocore.exceptions import ClientError
 
 from fleetuw.config.settings import Settings
@@ -46,7 +49,7 @@ class S3ObjectStore:
     ) -> None:
         """``client`` replaces the boto3 S3 client (tests)."""
         s = settings or Settings()
-        self.client = client or boto3.client("s3", region_name=s.aws_region)
+        self.client = client or _client(s)
         self.bucket_prefix = s.s3_bucket_prefix if bucket_prefix is None else bucket_prefix
 
     def physical(self, bucket: str) -> str:
@@ -150,6 +153,19 @@ class S3ObjectStore:
             size=int(head["ContentLength"]),
             content_type=head.get("ContentType") or "application/octet-stream",
         )
+
+
+def _client(s: Settings) -> Any:
+    if s.env == "aws":
+        return boto3.client("s3", region_name=s.aws_region)
+    return boto3.client(
+        "s3",
+        endpoint_url=f"{'https' if s.minio_secure else 'http'}://{s.minio_endpoint}",
+        aws_access_key_id=s.minio_access_key,
+        aws_secret_access_key=s.minio_secret_key.get_secret_value(),
+        region_name=s.aws_region,
+        config=Config(s3={"addressing_style": "path"}),
+    )
 
 
 def _code(e: ClientError) -> str:

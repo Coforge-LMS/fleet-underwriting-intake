@@ -2,6 +2,7 @@
 
 import pytest
 
+from fleetuw.adapters.storage.s3_boto import S3ObjectStore
 from fleetuw.config import wiring
 from fleetuw.documents.package import AcordMaps
 from fleetuw.ports import DocumentExtractor, FormIdentifier, ObjectStore
@@ -23,7 +24,7 @@ def _chain(adapter: object) -> list[str]:
 
 
 @pytest.mark.parametrize(
-    ("profile", "store"), [(None, "MinioObjectStore"), ("test", "InMemoryObjectStore")]
+    ("profile", "store"), [(None, "S3ObjectStore"), ("test", "InMemoryObjectStore")]
 )
 def test_every_profile_builds_its_adapters(profile: str | None, store: str) -> None:
     adapters = wiring.build(make_settings(adapters_profile=profile))
@@ -31,6 +32,13 @@ def test_every_profile_builds_its_adapters(profile: str | None, store: str) -> N
     assert isinstance(adapters.object_store, ObjectStore)
     assert isinstance(adapters.form_identifier, FormIdentifier)
     assert isinstance(adapters.document_extractor, DocumentExtractor)
+
+
+def test_onprem_stores_in_minio_through_the_s3_store() -> None:
+    store = wiring.object_store(make_settings(minio_endpoint="minio:9000", minio_secure=False))
+    assert isinstance(store, S3ObjectStore)
+    assert store.client.meta.endpoint_url == "http://minio:9000"
+    assert store.physical("artifacts") == "artifacts"
 
 
 def test_aws_stores_in_s3_with_the_same_llm_chain(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -27,7 +27,11 @@ class Deps:
     def intake(self) -> IntakeAgent:
         if self._intake is None:
             a = self.adapters
-            self._intake = intake.build(
-                self.settings, a.object_store, a.form_identifier, a.document_extractor
+            self._intake = intake.IntakeAgent(
+                object_store=a.object_store,
+                form_identifier=a.form_identifier,
+                document_extractor=a.document_extractor,
+                registry=a.registry,
+                maps=a.maps,
             )
         return self._intake

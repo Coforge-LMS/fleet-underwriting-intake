@@ -1,4 +1,4 @@
-"""Pricing math: usage (input, output, cache read/write) x config/pricing.yaml."""
+"""Pricing math: usage (input, output, cached) x config/pricing.yaml."""
 
 from decimal import Decimal
 
@@ -13,23 +13,8 @@ from tests.support.paths import CONFIG
 def _pricing() -> Pricing:
     return Pricing(
         models={
-            "big-model": ModelPrice(
-                input=Decimal("2"),
-                output=Decimal("10"),
-                cache_read=Decimal("0.10"),
-                cache_write_5m=Decimal("2.50"),
-                cache_write_1h=Decimal("4"),
-            ),
-            "small-model": ModelPrice(
-                input=Decimal("0.10"),
-                output=Decimal("0.50"),
-                cache_read=Decimal("0.01"),
-                cache_write_5m=Decimal("0.125"),
-                cache_write_1h=Decimal("0.20"),
-                long_context_threshold=100_000,
-                long_context_input=Decimal("0.50"),
-                long_context_output=Decimal("2.50"),
-            ),
+            "big-model": ModelPrice(input=Decimal("2"), output=Decimal("10")),
+            "small-model": ModelPrice(input=Decimal("0.10"), output=Decimal("0.50")),
         },
     )
 
@@ -39,7 +24,7 @@ def test_input_and_output_tokens_are_priced_per_million() -> None:
     assert usd == Decimal("0.007000")  # 1000x2e-6 + 500x10e-6
 
 
-def test_cache_reads_and_writes_use_their_own_rates() -> None:
+def test_cached_tokens_are_priced_at_the_input_rate() -> None:
     usage = Usage(
         input_tokens=200,
         output_tokens=100,
@@ -47,30 +32,8 @@ def test_cache_reads_and_writes_use_their_own_rates() -> None:
         cache_creation_input_tokens=4_000,
     )
     usd = _pricing().llm_cost("big-model", usage)
-    # 200x2 + 100x10 + 10000x0.10 + 4000x2.50 = 400 + 1000 + 1000 + 10000 = 12400 µ$
-    assert usd == Decimal("0.012400")
-
-
-def test_one_hour_cache_writes_are_priced_separately() -> None:
-    usage = Usage(cache_creation_input_tokens=1_000)
-    pricing = _pricing()
-    assert pricing.llm_cost("big-model", usage, cache_ttl="1h") == Decimal("0.004000")
-    assert pricing.llm_cost("big-model", usage) == Decimal("0.002500")
-
-
-def test_long_context_tier_applies_above_the_threshold() -> None:
-    pricing = _pricing()
-    short = pricing.llm_cost("small-model", Usage(input_tokens=100_000, output_tokens=1_000))
-    long_ = pricing.llm_cost("small-model", Usage(input_tokens=100_001, output_tokens=1_000))
-    assert short == Decimal("0.010500")  # 100000x0.10 + 1000x0.50
-    assert long_ == Decimal("0.052501")  # 100001x0.50 + 1000x2.50 (rounded to 6 dp)
-
-
-def test_prompt_size_for_the_tier_counts_cached_tokens() -> None:
-    # Total prompt = uncached + cache read + cache write; 60k + 50k crosses 100k.
-    usage = Usage(input_tokens=60_000, cache_read_input_tokens=50_000)
-    usd = _pricing().llm_cost("small-model", usage)
-    assert usd == Decimal("0.030500")  # 60000x0.50 + 50000x0.01
+    # (200 + 10000 + 4000) x 2 + 100 x 10 = 28400 + 1000 = 29400 µ$
+    assert usd == Decimal("0.029400")
 
 
 def test_costs_round_half_up_to_six_decimals() -> None:
