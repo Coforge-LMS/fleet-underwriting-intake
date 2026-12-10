@@ -64,6 +64,26 @@ def test_aws_reads_the_inbox_queue_from_sqs(monkeypatch: pytest.MonkeyPatch) -> 
     assert isinstance(queue, MessageQueue)
 
 
+@pytest.mark.parametrize(
+    ("overrides", "name"),
+    [
+        ({"env": "aws", "s3_bucket_prefix": "nk-fleetuw-"}, "nk-fleetuw-submissions-inbox"),
+        ({"env": "aws"}, "submissions-inbox"),
+        ({"env": "onprem", "s3_bucket_prefix": "nk-fleetuw-"}, "submissions-inbox"),
+        (
+            {"env": "aws", "s3_bucket_prefix": "nk-fleetuw-", "adapters_profile": "test"},
+            "submissions-inbox",
+        ),
+    ],
+    ids=["aws-prefixed", "aws-no-prefix", "onprem-ignores-prefix", "test-profile-in-memory"],
+)
+def test_the_inbox_bucket_name_is_the_one_notifications_carry(
+    overrides: dict[str, str], name: str
+) -> None:
+    # Only the S3 store adds the prefix, so only it changes the name events carry.
+    assert wiring.inbox_bucket_name(make_settings(**overrides)) == name
+
+
 def test_aws_without_a_queue_url_is_a_clear_error() -> None:
     with pytest.raises(ValueError, match="INTAKE_QUEUE_URL"):
         wiring.inbox_queue(make_settings(env="aws"))

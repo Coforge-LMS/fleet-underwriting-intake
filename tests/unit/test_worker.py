@@ -287,3 +287,35 @@ async def test_stop_lets_the_current_message_finish(
 
     assert handled == 1
     assert len(queue.deleted) == 1
+
+
+async def test_an_error_reading_the_manifest_is_retried_and_the_worker_goes_on(
+    store: InMemoryObjectStore, queue: SpyQueue, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A throttled or denied HeadObject is not a bad manifest: retry it, and keep the loop alive.
+    await put_manifest(store)
+    queue.send(s3_event(f"{RIDGELINE}/manifest.json"))
+    queue.send(json.dumps({"Event": "s3:TestEvent"}))
+
+    async def throttled(bucket: str, key: str) -> None:
+        raise RuntimeError("SlowDown")
+
+    monkeypatch.setattr(store, "stat", throttled)
+    handled = await worker(store, queue, FakeAgent()).run(drain=True)
+
+    assert handled == 2
+    assert len(queue.deleted) == 1  # only the test event
+    assert len(queue.sqs.messages) == 1  # the manifest event waits to be redelivered
+
+
+async def test_the_heartbeat_defaults_to_half_the_extension(
+    store: InMemoryObjectStore, queue: SpyQueue
+) -> None:
+    # Beating at half the extension renews the message well before it would reappear.
+    await put_manifest(store)
+    queue.send(s3_event(f"{RIDGELINE}/manifest.json"))
+    w = worker(store, queue, FakeAgent(seconds=0.7), extend_s=1)
+
+    assert await w.handle(await only_message(queue)) is Outcome.DONE
+
+    assert queue.extended == [1]

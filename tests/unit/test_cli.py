@@ -211,3 +211,29 @@ def test_intake_worker_drain_handles_the_queue_then_exits(
     assert result.exit_code == 0, result.output
     assert len(agent.runs) == 1
     assert "1 message" in result.output
+
+
+def test_intake_worker_in_the_test_profile_ignores_the_bucket_prefix(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The in-memory store never adds the prefix, so its events carry the logical name.
+    import json
+
+    from fleetuw.adapters.queue.sqs import SqsQueue
+    from fleetuw.config import wiring
+    from tests.support.aws import FakeSqsClient, ManualClock
+
+    agent = _Agent()
+    _intake_cli(monkeypatch, agent)
+    monkeypatch.setenv("S3_BUCKET_PREFIX", "nk-fleetuw-")
+    url = "https://sqs.us-east-1.amazonaws.com/111122223333/fleetuw-intake"
+    sqs = FakeSqsClient(url, ManualClock())
+    record = {"s3": {"bucket": {"name": "submissions-inbox"},
+                     "object": {"key": "SUB-2026-0002/manifest.json"}}}  # fmt: skip
+    sqs.send(json.dumps({"Records": [record]}))
+    monkeypatch.setattr(wiring, "inbox_queue", lambda _s: SqsQueue(client=sqs, queue_url=url))
+
+    result = runner.invoke(app, ["intake", "worker", "--drain"])
+
+    assert result.exit_code == 0, result.output
+    assert len(agent.runs) == 1
