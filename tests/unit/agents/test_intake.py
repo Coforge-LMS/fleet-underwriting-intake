@@ -29,7 +29,7 @@ from tests.support.personas import AS_OF
 
 pytestmark = pytest.mark.slow
 
-SETTINGS = make_settings(config_dir=CONFIG, models_file=CONFIG / "models.yaml")
+SETTINGS = make_settings(config_dir=CONFIG)
 RIDGELINE, SUMMIT, COASTAL = "SUB-2026-0001", "SUB-2026-0002", "SUB-2026-0008"
 
 
@@ -99,13 +99,13 @@ async def test_fillable_package_is_exact_and_free(
     assert {d.identification.method for d in report.documents} == {"acroform_field"}
 
 
-async def test_flattened_package_takes_the_text_path(
+async def test_flattened_package_takes_the_vision_path(
     world: World, maps: AcordMaps, fake_renderer: AcordRenderer, llm_answers: dict[Any, Any]
 ) -> None:
     rig = Rig(scripted_reader(llm_answers), maps)
     ref = await rig.drop(_package(world, fake_renderer, SUMMIT), SUMMIT)
     result = await rig.agent.run(rig.input(SUMMIT, ref))
-    assert set(result.path_per_doc.values()) == {ExtractionPath.TEXT_LLM}
+    assert set(result.path_per_doc.values()) == {ExtractionPath.VISION_LLM}
     assert result.dq_flags == []
     extract = await get_model(rig.store, result.extract_ref, SubmissionExtract)
     assert extract.flatten() == world.by_id(SUMMIT).extract.flatten()
@@ -121,7 +121,8 @@ async def test_scanned_package_takes_the_vision_path_and_raises_dq_flags(
     ref = await rig.drop(_package(world, fake_renderer, COASTAL), COASTAL)
     result = await rig.agent.run(rig.input(COASTAL, ref))
     assert set(result.path_per_doc.values()) == {ExtractionPath.VISION_LLM}
-    assert result.dq_flags == [DqFlag.DQ_VEHICLE_COUNT_MISMATCH, DqFlag.DQ_INVALID_VIN]
+    # The seeded bad check digit is unconfirmable on a scan: low confidence, not invalid.
+    assert result.dq_flags == [DqFlag.DQ_VEHICLE_COUNT_MISMATCH, DqFlag.DQ_LOW_CONFIDENCE]
     kinds = sorted(r.idempotency_key.rsplit(".", 1)[1] for r in rig.llm.requests)
     n = len(result.path_per_doc)
     assert kinds == ["extract"] * n + ["identify"] * n

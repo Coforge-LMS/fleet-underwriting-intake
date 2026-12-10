@@ -1,5 +1,6 @@
 """The LiteLLM adapter: request translation, response mapping and error mapping."""
 
+import asyncio
 from typing import Any
 
 import httpx
@@ -21,7 +22,7 @@ from tests.support.llm import QWEN, QWEN_OLLAMA, Answer, fake_completion, ok, ra
 MODELS = ModelsConfig.model_validate(
     {
         "tiers": {
-            "extract_text": {
+            "extract_vision": {
                 "model": QWEN,
                 "deployment": QWEN_OLLAMA,
                 "max_tokens": 64,
@@ -209,7 +210,7 @@ async def test_an_unknown_tier_is_a_request_error() -> None:
 
 async def test_ollama_gets_the_tier_context_window() -> None:
     # Ollama loads a model with a 4096-token context unless told otherwise; one page image
-    # alone is about 2100 tokens, so the extraction prompt would be silently truncated.
+    # alone is about 4000 tokens at 300 dpi, so the extraction prompt would be silently cut.
     seen: list[dict[str, Any]] = []
     await _llm(ok("hi"), seen).complete(_req())
     assert seen[0]["num_ctx"] == 32768
@@ -228,6 +229,55 @@ async def test_other_providers_get_no_num_ctx() -> None:
     await llm.complete(_req())
     assert seen[0]["model"] == "bedrock/qwen.x"
     assert "num_ctx" not in seen[0]
+
+
+async def test_the_tier_temperature_is_sent() -> None:
+    tier = {"model": QWEN, "deployment": QWEN_OLLAMA, "max_tokens": 8, "temperature": 0}
+    models = ModelsConfig.model_validate({"tiers": {"t": tier}})
+    seen: list[dict[str, Any]] = []
+    llm = LiteLLM(make_settings(), models=models, acompletion=fake_completion(ok("hi"), seen=seen))
+
+    await llm.complete(_req())
+
+    assert seen[0]["temperature"] == 0
+
+
+async def test_no_temperature_unless_the_tier_sets_it() -> None:
+    seen: list[dict[str, Any]] = []
+    await _llm(ok("hi"), seen).complete(_req())
+    assert "temperature" not in seen[0]
+
+
+def _peak_in_flight(max_concurrency: int | None) -> int:
+    """How many of three concurrent calls were inside ``acompletion`` at once."""
+    in_flight = peak = 0
+
+    async def acompletion(**_kwargs: Any) -> Any:
+        nonlocal in_flight, peak
+        in_flight += 1
+        peak = max(peak, in_flight)
+        await asyncio.sleep(0)
+        in_flight -= 1
+        return ok("hi")({})
+
+    tier = {"model": QWEN, "deployment": QWEN_OLLAMA, "max_tokens": 8}
+    models = ModelsConfig.model_validate({"tiers": {"t": tier}, "max_concurrency": max_concurrency})
+    llm = LiteLLM(make_settings(), models=models, acompletion=acompletion)
+
+    async def three() -> None:
+        await asyncio.gather(*(llm.complete(_req()) for _ in range(3)))
+
+    asyncio.run(three())
+    return peak
+
+
+def test_max_concurrency_queues_calls_before_they_start() -> None:
+    # Ollama answers one request at a time: a queued call must not spend its timeout waiting.
+    assert _peak_in_flight(1) == 1
+
+
+def test_calls_overlap_without_a_concurrency_limit() -> None:
+    assert _peak_in_flight(None) == 3
 
 
 # ── the response ────────────────────────────────────────────────────────────────────────

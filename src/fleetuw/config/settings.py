@@ -5,7 +5,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import SecretStr
+from pydantic import AliasChoices, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -13,7 +13,11 @@ class Settings(BaseSettings):
     # Blank values (compose's `${VAR:-}` when unset) mean "not configured", not "".
     model_config = SettingsConfigDict(env_file=".env", extra="ignore", env_ignore_empty=True)
 
-    env: str = "local"
+    # The deployment environment (FLEETUW_ENV). It picks the live adapters (wiring) and the
+    # model file, config/models/<env>.yaml. "aws" is added with the AWS adapters.
+    env: Literal["onprem"] = Field(
+        default="onprem", validation_alias=AliasChoices("fleetuw_env", "env")
+    )
     log_level: str = "INFO"
 
     # ── Observability. No endpoint = telemetry off (tests, CLI). Logs + traces → MinIO. ──
@@ -33,8 +37,8 @@ class Settings(BaseSettings):
     contracts_dir: Path = Path("contracts")
     # Git-ignored local copies of the licensed ACORD blanks (ADR-006).
     acord_cache_dir: Path = Path(".cache/acord")
-    # Which adapters back the ports (fleetuw.config.wiring): in-memory and no LLM, or live.
-    adapters_profile: Literal["test", "local"] = "local"
+    # "test": an in-memory store and no LLM (fleetuw.config.wiring). Unset: the environment's.
+    adapters_profile: Literal["test"] | None = None
 
     # ── LLM (ADR-005, ADR-016), through LiteLLM. The model per tier is in models_file. ──
     # Server base URL (Ollama: http://localhost:11434 from the host, host.docker.internal from
@@ -42,12 +46,18 @@ class Settings(BaseSettings):
     llm_api_base: str | None = None
     # Not needed for a local Ollama.
     llm_api_key: SecretStr | None = None
-    # A thinking model reading images on a laptop takes minutes.
+    # Seconds per call, not counting the wait for a free slot (max_concurrency in the models
+    # file). A 4-page scan at 300 dpi takes about 4 minutes on a laptop.
     llm_timeout_s: float = 600
-    models_file: Path = Path("config/models.yaml")
+    # Unset: config/models/<env>.yaml (see models_path).
+    models_file: Path | None = None
     pricing_file: Path = Path("config/pricing.yaml")
     # Spend cap (USD) for the live extraction eval.
     max_eval_usd: Decimal = Decimal(5)
+
+    @property
+    def models_path(self) -> Path:
+        return self.models_file or self.config_dir / "models" / f"{self.env}.yaml"
 
 
 @lru_cache

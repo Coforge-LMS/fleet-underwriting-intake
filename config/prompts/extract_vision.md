@@ -4,4 +4,9 @@ Return the values the applicant or producer entered, exactly as printed: dates a
 
 Tables: one object per filled row, in printed order, with the row's item number as printed. Skip empty rows.
 
-(prompt v1)
+Reading the form:
+- The schema's "producer" is the AGENCY box at the top left of the form, never the CARRIER.
+- Every schema property belongs to one box (its description names the form field). Put a value only in its own box: if that box or table cell is blank, return "" even when a neighbouring box holds a similar value (for example a blank stated amount stays blank next to a filled cost new; a FEIN never goes in the NAICS box).
+- Table rows: assign each cell by the column order of the table header, left to right. When a row holds several dates, keep them in header order (on driver tables the date of birth comes before the date hired).
+
+(prompt v2)

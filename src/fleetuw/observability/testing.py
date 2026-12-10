@@ -82,7 +82,7 @@ class TestTelemetry:
 def install() -> TestTelemetry:
     exporter, log_exporter = _RecordingExporter(), _RecordingLogExporter()
     telemetry = configure_telemetry(
-        Settings(_env_file=None, otel_service_name="fleetuw-test", env="test"),
+        Settings(_env_file=None, otel_service_name="fleetuw-test"),
         span_exporter=exporter,
         log_exporter=log_exporter,
         set_global=True,

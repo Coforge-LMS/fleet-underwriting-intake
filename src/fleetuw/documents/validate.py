@@ -67,9 +67,16 @@ def dq_checks(
         n, declared = len(extract.drivers), extract.declared_driver_count
         if declared is not None and declared != n:
             flag(DqFlag.DQ_DRIVER_COUNT_MISMATCH, [f"{n} drivers scheduled, {declared} declared"])
+        # A low-confidence VIN is an unconfirmed LLM read: DQ_LOW_CONFIDENCE (below) sends it
+        # to a person; calling it invalid would blame the broker for what may be a misread.
+        low = {k for k, p in extract.provenance.items() if p.confidence < threshold}
         flag(
             DqFlag.DQ_INVALID_VIN,
-            (f"{v.vin}: {', '.join(v.vin_issues)}" for v in extract.vehicles if v.vin_issues),
+            (
+                f"{v.vin}: {', '.join(v.vin_issues)}"
+                for i, v in enumerate(extract.vehicles)
+                if v.vin_issues and f"vehicles[{i}].vin" not in low
+            ),
         )
         flag(DqFlag.DQ_MISSING_REQUIRED_FIELD, [*missing_required(extract, maps), *dropped_rows])
         flag(

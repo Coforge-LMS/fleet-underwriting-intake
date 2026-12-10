@@ -4,7 +4,7 @@
 # Ollama, so its tokens cost nothing; it is listed so every call is still metered (tokens,
 # latency) and a priced model can be added next to it with no code change.
 models:
-  qwen3-vl-8b-thinking:
+  qwen3-vl-8b-instruct:
     input: "0"
     output: "0"
     cache_read: "0"

@@ -1,6 +1,6 @@
 # ADR-015: Enforced layers and by-name injection
 
-- **Status:** Accepted · **Date:** 2026-12-03 · **Updated:** 2026-12-08
+- **Status:** Accepted · **Date:** 2026-12-03 · **Updated:** 2026-12-09
 
 ## Context
 The backend is ports and adapters: intake depends on the `ObjectStore`, `LLMProvider`,
@@ -17,7 +17,8 @@ for each. That only holds if something enforces it.
    - An exception is an `ignore_imports` line. An ignore that no longer matches an import fails
      the lint, so the list cannot go stale.
 2. **Wiring is plain code.** `fleetuw.config.wiring.build` constructs one adapter (plus
-   decorators) per port for the active `ADAPTERS_PROFILE` (`test` or `local`), and callers pass
+   decorators) per port for the environment (`FLEETUW_ENV`: `onprem`; `aws` later), or
+   in-memory fakes with no LLM under `ADAPTERS_PROFILE=test`, and callers pass
    them to factories such as `agents.intake.build`. It is the one `ignore_imports` exception to
    "never reach `fleetuw.adapters`".
 

@@ -21,7 +21,7 @@ from tests.support.llm import QWEN
 from tests.support.paths import CONFIG
 from tests.support.personas import RIDGELINE
 
-SETTINGS = make_settings(config_dir=CONFIG, models_file=CONFIG / "models.yaml")
+SETTINGS = make_settings(config_dir=CONFIG)
 _FORM = re.compile(r"acord(\d+)")
 
 
@@ -104,6 +104,22 @@ async def test_scanned_asks_the_classifier_with_two_crops(
     images = [b for b in blocks(req) if b["type"] == "image"]
     assert len(images) == 2
     assert "ACORD 129 (2009/11)" in (req.system or "")
+
+
+@pytest.mark.parametrize(
+    ("form", "edition"),
+    [("129", "2009/11"), ("ACORD 129 (2009/11)", "2009/11"), ("129", "(2009/11)")],
+)
+async def test_classifier_answer_is_read_like_a_printed_footer(
+    fake_renderer: AcordRenderer, world: World, form: str, edition: str
+) -> None:
+    # Live Qwen3-VL answered form="ACORD 125 (2016/03)" for every scan in the 2026-12-10 smoke run.
+    llm = ScriptedLLM(lambda _r, _o: IdentifiedForm(form=form, edition=edition))
+    pdf = _variant(fake_renderer, world, PdfVariant.SCANNED)["acord129_p1.pdf"]
+
+    result = await AcordFormIdentifier(SETTINGS, llm_provider=llm).identify(pdf)
+
+    assert result.edition == FormEdition(form="129", edition="2009/11")
 
 
 async def test_classifier_answer_outside_the_registry_is_unknown(

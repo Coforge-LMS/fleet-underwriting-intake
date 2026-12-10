@@ -12,15 +12,15 @@ x-python-build: &python-build
   dockerfile: docker/python.Dockerfile
 
 x-app-env: &app-env
-  ENV: ${FLEETUW_ENV:-local}
+  # Deployment environment: picks the adapters and config/models/<env>.yaml (wiring.py).
+  FLEETUW_ENV: ${FLEETUW_ENV:-onprem}
   LOG_LEVEL: ${LOG_LEVEL:-INFO}
   MINIO_ENDPOINT: minio:9000
   MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:?set in .env}
   MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:?set in .env}
   MINIO_WEBHOOK_TOKEN: ${MINIO_WEBHOOK_TOKEN:?set in .env}
   OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
-  # Adapter profile (src/fleetuw/config/wiring.py) and the LLM through LiteLLM (ADR-016).
-  ADAPTERS_PROFILE: ${ADAPTERS_PROFILE:-local}
+  # The LLM through LiteLLM (ADR-016): Ollama on the host.
   LLM_API_BASE: ${LLM_API_BASE:-http://host.docker.internal:11434}
   LLM_API_KEY: ${LLM_API_KEY:-}
   LLM_TIMEOUT_S: ${LLM_TIMEOUT_S:-600}

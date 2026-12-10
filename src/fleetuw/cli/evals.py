@@ -40,10 +40,10 @@ def _cases(raw: list[str] | None) -> list[tuple[str, "PdfVariant"]]:
 
 
 def _tier_models(settings: Settings) -> str:
-    """The LiteLLM model strings the tiers route to, e.g. ``ollama_chat/qwen3-vl:8b-thinking``."""
+    """The LiteLLM model strings the tiers route to, e.g. ``ollama_chat/qwen3-vl:8b-instruct``."""
     from fleetuw.llm.models import ModelsConfig
 
-    tiers = ModelsConfig.from_yaml(settings.models_file).tiers.values()
+    tiers = ModelsConfig.from_yaml(settings.models_path).tiers.values()
     return ", ".join(sorted({t.deployment for t in tiers}))
 
 

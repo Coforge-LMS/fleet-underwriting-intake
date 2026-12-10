@@ -9,7 +9,6 @@ The result's ``edition`` is ``None`` when nothing matches a registered edition; 
 agent then raises ``DQ_UNKNOWN_FORM_EDITION``.
 """
 
-import base64
 import hashlib
 import logging
 
@@ -24,8 +23,14 @@ from fleetuw.documents.identify import (
     from_printed_text,
     header_footer_png,
     mentions_acord,
+    png_block,
 )
-from fleetuw.domain.acord import AcordFormRegistry, AcordFormSpec, FormEdition
+from fleetuw.domain.acord import (
+    AcordFormRegistry,
+    AcordFormSpec,
+    FormEdition,
+    parse_printed_editions,
+)
 from fleetuw.llm.models import ModelsConfig
 from fleetuw.llm.prompts import load_prompt
 from fleetuw.ports.documents import FormIdentification, IdentifyMethod, PdfVariant
@@ -63,7 +68,7 @@ class AcordFormIdentifier:
             s.config_dir / "acord" / "forms.yaml"
         )
         self._llm = llm_provider
-        self._models = models or ModelsConfig.from_yaml(s.models_file)
+        self._models = models or ModelsConfig.from_yaml(s.models_path)
         forms = "\n".join(
             f"- ACORD {f.form} ({f.edition}): {f.title}" for f in self._registry.active()
         )
@@ -104,17 +109,7 @@ class AcordFormIdentifier:
         assert self._llm is not None  # noqa: S101 - checked by the caller
         tier = self._models.tier("classify")
         key = idempotency_key or f"adhoc:identify:{hashlib.sha256(pdf).hexdigest()[:16]}"
-        images = [
-            {
-                "type": "image",
-                "source": {
-                    "type": "base64",
-                    "media_type": "image/png",
-                    "data": base64.standard_b64encode(png).decode(),
-                },
-            }
-            for png in await acroform.on_pdf_thread(header_footer_png, pdf)
-        ]
+        images = [png_block(png) for png in await acroform.on_pdf_thread(header_footer_png, pdf)]
         request = LlmRequest(
             model=tier.model,
             system=self._system,
@@ -135,13 +130,15 @@ class AcordFormIdentifier:
         entries = [result.cost] if result.cost is not None else []
         spec: AcordFormSpec | None = None
         not_acord = result.value is not None and not result.value.form.strip()
-        if result.value is not None and result.value.form:
-            form = result.value.form.lstrip("0") or "0"
+        if (v := result.value) is not None and v.form:
+            # Qwen3-VL may put the whole footer in `form` ("ACORD 125 (2016/03)", not "125"):
+            # reading the answer as a printed footer accepts either shape.
+            read = parse_printed_editions(f"ACORD {v.form} ({v.edition.strip('() ')})")
             try:
-                spec = self._registry.get(form, result.value.edition)
-            except KeyError:
-                log.warning("%s: classifier read ACORD %s (%s), not registered",
-                            filename, form, result.value.edition)  # fmt: skip
+                spec = self._registry.get(read[0].form.lstrip("0") or "0", read[0].edition)
+            except (IndexError, KeyError):  # no footer in the answer, or not a registered one
+                log.warning("%s: classifier read %r (%r), not registered",
+                            filename, v.form, v.edition)  # fmt: skip
         return FormIdentification(
             edition=None if spec is None else _edition(spec),
             acord=not not_acord,

@@ -59,7 +59,7 @@ class DocumentExtraction(BaseModel):
 class ExtractionFailedError(RuntimeError):
     """One extraction path produced nothing usable (refusal, truncation, no text layer).
 
-    Carries the cost of the attempt so a cascade that recovers still bills it.
+    Carries the cost of the attempt so a failed read is still billed.
     """
 
     def __init__(self, message: str, *, cost_entries: list[CostEntry] | None = None) -> None:

@@ -20,7 +20,7 @@ class LlmRequest(BaseModel):
     max_tokens: int = Field(ge=1)
     tier: str | None = Field(
         default=None,
-        description="The models.yaml tier that picks the deployment and context window; "
+        description="The models-file tier that picks the deployment and context window; "
         "without it the first tier running ``model`` does",
     )
     idempotency_key: str = Field(description="Names the call in its trace span and cost entry")

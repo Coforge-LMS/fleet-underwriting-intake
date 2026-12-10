@@ -31,10 +31,10 @@
 |---|---|
 | **Package / manifest** | The files of one submission under `submissions-inbox/{SID}/`. `manifest.json` lists them; its PUT starts intake |
 | **Run id** | The first 12 hex characters of the manifest's sha256. Names the run's artifacts, so a repeated event rewrites the same objects |
-| **Extraction path** | How a document was read: `acroform`, `text_llm`, `vision_llm`, or `xlsx` for the driver schedule |
+| **Extraction path** | How a document was read: `acroform`, `vision_llm`, or `xlsx` for the driver schedule (`text_llm` appears only in reports written before 2026-12-09) |
 | **Provenance** | Per-field record of the document, path and confidence a value came from |
 | **DQ flag** | A data-quality flag in the report, e.g. `DQ_VEHICLE_COUNT_MISMATCH` |
-| **Model tier** | A named LLM task in `config/models.yaml` (`classify`, `extract_text`, `extract_vision`) |
+| **Model tier** | A named LLM task in `config/models/<env>.yaml` (`classify`, `extract_vision`) |
 | **Port / Adapter** | The interface the code depends on / a pluggable implementation, chosen per adapter profile (`test`, `local`) in `fleetuw.config.wiring` |
 | **OTel span / trace** | A timed unit of work / the span tree of one intake run |
 | **Compose profile** | A named group of Docker Compose services (`infra`, `observability`, `app`, `tools`) |
