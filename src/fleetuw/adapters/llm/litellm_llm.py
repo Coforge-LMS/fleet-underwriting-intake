@@ -14,6 +14,8 @@
 - Routing: the request's ``tier`` picks the deployment, ``temperature`` and
   ``context_window``. Ollama loads a model with a 4096-token context unless told (and reloads
   it when the size changes); the window is sent as ``num_ctx``.
+- Bedrock (``bedrock/…``, FLEETUW_ENV=aws): the region is ``AWS_REGION``; LiteLLM signs
+  with boto3's default credentials (the ECS task role), so no key is configured.
 - Concurrency: at most ``max_concurrency`` calls are in flight, process-wide. Ollama answers
   one request at a time; without the gate a queued call would spend its timeout waiting.
 - Errors map to ``LlmUnavailableError`` (retry) or ``LlmRequestError`` (do not retry; this
@@ -142,6 +144,9 @@ class LiteLLM:
             kwargs["temperature"] = tier.temperature
         if tier and tier.context_window and _provider_of(deployment) == "ollama":
             kwargs["num_ctx"] = tier.context_window
+        if _provider_of(deployment) == "bedrock":
+            # Credentials come from boto3's chain (the ECS task role); only the region is ours.
+            kwargs["aws_region_name"] = s.aws_region
         async with self._gate or contextlib.nullcontext():
             start = time.monotonic()  # the timeout and latency start once a slot is free
             try:

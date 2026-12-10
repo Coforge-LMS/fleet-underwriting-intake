@@ -10,3 +10,12 @@ models:
     cache_read: "0"
     cache_write_5m: "0"
     cache_write_1h: "0"
+  # Qwen3-VL-235B-A22B Instruct on Amazon Bedrock, on demand (config/models/aws.yaml). No
+  # prompt caching. Taken from a third-party listing: check https://aws.amazon.com/bedrock/pricing/
+  # for AWS_REGION before quoting a cost.
+  qwen3-vl-235b-a22b:
+    input: "0.53"
+    output: "2.66"
+    cache_read: "0"
+    cache_write_5m: "0"
+    cache_write_1h: "0"

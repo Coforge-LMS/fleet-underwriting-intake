@@ -24,6 +24,8 @@ dependencies = [
     "opentelemetry-instrumentation-httpx>=0.66b3",
     "litellm>=1.113,<1.114",
     "openai>=2.20,<4",
+    # FLEETUW_ENV=aws: S3 and SQS adapters (LiteLLM also uses it for Bedrock).
+    "boto3>=1.44,<2",
 ]
 
 [project.scripts]
@@ -80,7 +82,7 @@ files = ["src", "tests"]
 plugins = ["pydantic.mypy"]
 
 [[tool.mypy.overrides]]
-module = ["minio.*"]
+module = ["minio.*", "boto3.*", "botocore.*"]
 ignore_missing_imports = true
 
 # PyMuPDF's inline annotations are partial (Document(), Page.insert_image(), tobytes() are
@@ -160,6 +162,7 @@ source_modules = [
     "fleetuw.documents",
     "fleetuw.agents",
     "fleetuw.api",
+    "fleetuw.worker",
 ]
 forbidden_modules = ["fleetuw.adapters"]
 # The composition root picks the adapters; the API builds its routes from it.
@@ -169,9 +172,11 @@ ignore_imports = ["fleetuw.config.wiring -> fleetuw.adapters.**"]
 name = "infrastructure clients stay in adapters and the composition roots"
 type = "forbidden"
 source_modules = ["fleetuw.*"]
-forbidden_modules = ["minio", "litellm", "openai"]
+forbidden_modules = ["minio", "litellm", "openai", "boto3", "botocore"]
 allow_indirect_imports = true
 ignore_imports = [
+    "fleetuw.adapters.** -> boto3",
+    "fleetuw.adapters.** -> botocore",
     "fleetuw.adapters.** -> minio",
     "fleetuw.adapters.** -> litellm",
     "fleetuw.adapters.** -> openai",

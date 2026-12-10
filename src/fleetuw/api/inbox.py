@@ -1,57 +1,29 @@
 """The MinIO inbox webhook: one intake run per manifest, in the background.
 
-The run id is the manifest's sha256 prefix, so a repeated notification rewrites the same
-``artifacts/extraction/{sid}/{run_id}.*`` objects instead of making new ones. Runs live in
+The run id is the manifest's sha256 prefix (``agents.intake.intake_input``), so a repeated
+notification rewrites the same ``artifacts/extraction/{sid}/{run_id}.*`` objects instead of
+making new ones. The notification is S3's format (``contracts.s3_events``). Runs live in
 this process: at startup, ``resume_unfinished`` restarts any run a restart cut short.
 """
 
 import asyncio
 import hmac
 import logging
-from typing import Annotated, Final
-from urllib.parse import unquote_plus
+from typing import Annotated
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, status
 from opentelemetry import trace
 from pydantic import BaseModel, Field, ValidationError
 
-from fleetuw.agents.intake import IntakeAgent, artifacts_base
+from fleetuw.agents.intake import IntakeAgent, artifacts_base, intake_input
 from fleetuw.api.deps import Deps
 from fleetuw.config import infra
 from fleetuw.contracts.activities import IntakeInput
-from fleetuw.contracts.manifest import SubmissionManifest
+from fleetuw.contracts.s3_events import S3Event, manifest_keys
 from fleetuw.observability.tracing import span
-from fleetuw.ports.storage import ObjectNotFoundError, get_model
+from fleetuw.ports.storage import ObjectNotFoundError
 
 log = logging.getLogger("fleetuw.api")
-
-# Part of every LLM idempotency key (``{sid}:intake:{file}.extract``).
-STAGE: Final = "intake"
-RUN_ID_LEN: Final = 12
-
-
-class _S3Bucket(BaseModel):
-    name: str
-
-
-class _S3Object(BaseModel):
-    key: str
-
-
-class _S3(BaseModel):
-    bucket: _S3Bucket
-    object: _S3Object
-
-
-class _Record(BaseModel):
-    s3: _S3
-
-
-class MinioEvent(BaseModel):
-    """The subset of a MinIO/S3 bucket notification we need."""
-
-    EventName: str | None = None
-    Records: list[_Record] = Field(default_factory=list)
 
 
 class MinioEventResult(BaseModel):
@@ -62,20 +34,6 @@ class MinioEventResult(BaseModel):
     )
     rejected: list[str] = Field(
         default_factory=list, description="Manifests that cannot start a run (logged, not retried)"
-    )
-
-
-async def intake_input(deps: Deps, key: str) -> IntakeInput:
-    """The run inputs for an inbox manifest; ObjectNotFoundError / ValidationError if unusable."""
-    ref = await deps.store.stat(infra.INBOX_BUCKET, key)
-    if ref is None:
-        raise ObjectNotFoundError(f"{infra.INBOX_BUCKET}/{key}")
-    manifest = await get_model(deps.store, ref, SubmissionManifest)
-    return IntakeInput(
-        submission_id=manifest.submission_id,
-        run_id=ref.sha256[:RUN_ID_LEN],
-        stage=STAGE,
-        manifest_ref=ref,
     )
 
 
@@ -114,7 +72,7 @@ async def resume_unfinished(deps: Deps) -> list[asyncio.Task[None]]:
         if not key.endswith(infra.INBOX_TRIGGER_SUFFIX):
             continue
         try:
-            inp = await intake_input(deps, key)
+            inp = await intake_input(deps.store, key)
         except (ObjectNotFoundError, ValidationError) as exc:
             log.warning("inbox manifest skipped on resume: %s: %s", key, exc)
             continue
@@ -143,17 +101,9 @@ def inbox_router(deps: Deps) -> APIRouter:
         status_code=status.HTTP_202_ACCEPTED,
         dependencies=[Depends(check_webhook_token)],
     )
-    async def minio_event(event: MinioEvent, background: BackgroundTasks) -> MinioEventResult:
-        accepted: list[str] = []
-        ignored = 0
-        for record in event.Records:
-            key = unquote_plus(record.s3.object.key)
-            if record.s3.bucket.name == infra.INBOX_BUCKET and key.endswith(
-                infra.INBOX_TRIGGER_SUFFIX
-            ):
-                accepted.append(key)
-            else:
-                ignored += 1
+    async def minio_event(event: S3Event, background: BackgroundTasks) -> MinioEventResult:
+        accepted = manifest_keys(event, infra.INBOX_BUCKET)
+        ignored = len(event.Records) - len(accepted)
         # MinIO's queue is ordered and retries any non-2xx, so a permanent problem (manifest
         # gone or invalid) must be acknowledged, or it blocks every later notification.
         started: list[str] = []
@@ -162,7 +112,7 @@ def inbox_router(deps: Deps) -> APIRouter:
             log.info("inbox manifest received: %s", key)
             trace.get_current_span().set_attribute("fleetuw.submission_id", key.split("/")[0])
             try:
-                inp = await intake_input(deps, key)
+                inp = await intake_input(deps.store, key)
             except (ObjectNotFoundError, ValidationError) as exc:
                 log.warning("inbox manifest rejected: %s: %s", key, exc)
                 rejected.append(key)

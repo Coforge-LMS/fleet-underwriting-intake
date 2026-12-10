@@ -103,7 +103,7 @@ class FakeSqsClient:
         self._url(QueueUrl, "ReceiveMessage")
         self.receive_calls.append({"QueueUrl": QueueUrl, **kw})
         wanted = kw.get("MessageSystemAttributeNames") or kw.get("AttributeNames") or []
-        out = []
+        out: list[dict[str, Any]] = []
         for mid, m in self.messages.items():
             if len(out) >= kw.get("MaxNumberOfMessages", 1):
                 break
