@@ -33,6 +33,24 @@ def test_every_profile_builds_its_adapters(profile: str | None, store: str) -> N
     assert isinstance(adapters.document_extractor, DocumentExtractor)
 
 
+def test_aws_stores_in_s3_with_the_same_llm_chain(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "test")  # boto3 builds a client without calling
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "test")
+    settings = make_settings(env="aws", aws_region="us-east-1")
+    store = wiring.object_store(settings)
+    assert type(store).__name__ == "S3ObjectStore"
+    assert isinstance(store, ObjectStore)
+    llm = wiring.llm_provider(settings)
+    assert _chain(llm) == ["TracedLLM", "MeteredLLM", "PiiRedactingLLM", "LiteLLM"]
+    assert getattr(_inner(llm), "provider", None) == "bedrock"
+
+
+def _inner(adapter: object) -> object:
+    while getattr(adapter, "inner", None) is not None:
+        adapter = adapter.inner  # type: ignore[attr-defined]
+    return adapter
+
+
 def test_the_live_llm_is_redacted_metered_and_traced() -> None:
     llm = wiring.llm_provider(make_settings())
     assert _chain(llm) == ["TracedLLM", "MeteredLLM", "PiiRedactingLLM", "LiteLLM"]

@@ -8,7 +8,9 @@
    extract) and ``….report.json`` (per-document detail) *before* returning. The cost of
    every LLM call is in the report, billed even when the extract is unusable.
 
-A plain async class: the API's inbox webhook runs it in the background (``fleetuw.api.inbox``).
+A plain async class with two callers, which both start from ``intake_input`` so a manifest
+gets the same run id either way: the API's inbox webhook runs it in the background on-prem
+(``fleetuw.api.inbox``), and ``fleetuw intake run`` runs it once on AWS (``fleetuw.cli.intake``).
 """
 
 import asyncio
@@ -18,7 +20,7 @@ from typing import Final
 from opentelemetry.trace import Span
 from pydantic import BaseModel, ConfigDict, Field
 
-from fleetuw.config.infra import ARTIFACTS_BUCKET
+from fleetuw.config.infra import ARTIFACTS_BUCKET, INBOX_BUCKET
 from fleetuw.config.settings import Settings
 from fleetuw.contracts.activities import IntakeInput, IntakeResult
 from fleetuw.contracts.cost import CostEntry, CostSummary
@@ -41,16 +43,38 @@ from fleetuw.ports.documents import (
     FormIdentifier,
     PdfVariant,
 )
-from fleetuw.ports.storage import ObjectStore, get_model, put_model
+from fleetuw.ports.storage import ObjectNotFoundError, ObjectStore, get_model, put_model
 
 log = logging.getLogger(__name__)
 
 CONCURRENCY: Final = 4
+# Part of every LLM idempotency key (``{sid}:intake:{file}.extract``).
+STAGE: Final = "intake"
+RUN_ID_LEN: Final = 12
 
 
 def artifacts_base(submission_id: str, run_id: str) -> str:
     """``{base}.json`` is the extract, ``{base}.report.json`` the report (in ``artifacts``)."""
     return f"extraction/{submission_id}/{run_id}"
+
+
+async def intake_input(store: ObjectStore, manifest_key: str) -> IntakeInput:
+    """The run inputs for an inbox manifest (``{sid}/manifest.json`` in the inbox bucket).
+
+    The run id is the manifest's sha256 prefix, so running the same manifest again rewrites
+    the same ``artifacts/extraction/{sid}/{run_id}.*`` objects instead of making new ones.
+    ``ObjectNotFoundError`` / ``ValidationError`` if the manifest is missing or invalid.
+    """
+    ref = await store.stat(INBOX_BUCKET, manifest_key)
+    if ref is None:
+        raise ObjectNotFoundError(f"{INBOX_BUCKET}/{manifest_key}")
+    manifest = await get_model(store, ref, SubmissionManifest)
+    return IntakeInput(
+        submission_id=manifest.submission_id,
+        run_id=ref.sha256[:RUN_ID_LEN],
+        stage=STAGE,
+        manifest_ref=ref,
+    )
 
 
 class IntakeFailedError(PermanentStageError):

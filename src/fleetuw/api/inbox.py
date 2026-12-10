@@ -1,33 +1,29 @@
 """The MinIO inbox webhook: one intake run per manifest, in the background.
 
-The run id is the manifest's sha256 prefix, so a repeated notification rewrites the same
-``artifacts/extraction/{sid}/{run_id}.*`` objects instead of making new ones. Runs live in
-this process: at startup, ``resume_unfinished`` restarts any run a restart cut short.
+The run id is the manifest's sha256 prefix (``agents.intake.intake_input``), so a repeated
+notification rewrites the same ``artifacts/extraction/{sid}/{run_id}.*`` objects instead of
+making new ones. Runs live in this process: at startup, ``resume_unfinished`` restarts any
+run a restart cut short.
 """
 
 import asyncio
 import hmac
 import logging
-from typing import Annotated, Final
+from typing import Annotated
 from urllib.parse import unquote_plus
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, status
 from opentelemetry import trace
 from pydantic import BaseModel, Field, ValidationError
 
-from fleetuw.agents.intake import IntakeAgent, artifacts_base
+from fleetuw.agents.intake import IntakeAgent, artifacts_base, intake_input
 from fleetuw.api.deps import Deps
 from fleetuw.config import infra
 from fleetuw.contracts.activities import IntakeInput
-from fleetuw.contracts.manifest import SubmissionManifest
 from fleetuw.observability.tracing import span
-from fleetuw.ports.storage import ObjectNotFoundError, get_model
+from fleetuw.ports.storage import ObjectNotFoundError
 
 log = logging.getLogger("fleetuw.api")
-
-# Part of every LLM idempotency key (``{sid}:intake:{file}.extract``).
-STAGE: Final = "intake"
-RUN_ID_LEN: Final = 12
 
 
 class _S3Bucket(BaseModel):
@@ -62,20 +58,6 @@ class MinioEventResult(BaseModel):
     )
     rejected: list[str] = Field(
         default_factory=list, description="Manifests that cannot start a run (logged, not retried)"
-    )
-
-
-async def intake_input(deps: Deps, key: str) -> IntakeInput:
-    """The run inputs for an inbox manifest; ObjectNotFoundError / ValidationError if unusable."""
-    ref = await deps.store.stat(infra.INBOX_BUCKET, key)
-    if ref is None:
-        raise ObjectNotFoundError(f"{infra.INBOX_BUCKET}/{key}")
-    manifest = await get_model(deps.store, ref, SubmissionManifest)
-    return IntakeInput(
-        submission_id=manifest.submission_id,
-        run_id=ref.sha256[:RUN_ID_LEN],
-        stage=STAGE,
-        manifest_ref=ref,
     )
 
 
@@ -114,7 +96,7 @@ async def resume_unfinished(deps: Deps) -> list[asyncio.Task[None]]:
         if not key.endswith(infra.INBOX_TRIGGER_SUFFIX):
             continue
         try:
-            inp = await intake_input(deps, key)
+            inp = await intake_input(deps.store, key)
         except (ObjectNotFoundError, ValidationError) as exc:
             log.warning("inbox manifest skipped on resume: %s: %s", key, exc)
             continue
@@ -162,7 +144,7 @@ def inbox_router(deps: Deps) -> APIRouter:
             log.info("inbox manifest received: %s", key)
             trace.get_current_span().set_attribute("fleetuw.submission_id", key.split("/")[0])
             try:
-                inp = await intake_input(deps, key)
+                inp = await intake_input(deps.store, key)
             except (ObjectNotFoundError, ValidationError) as exc:
                 log.warning("inbox manifest rejected: %s: %s", key, exc)
                 rejected.append(key)

@@ -231,6 +231,19 @@ async def test_other_providers_get_no_num_ctx() -> None:
     assert "num_ctx" not in seen[0]
 
 
+async def test_bedrock_gets_the_aws_region_and_ollama_does_not() -> None:
+    tier = {"model": QWEN, "deployment": "bedrock/qwen.x", "max_tokens": 8}
+    models = ModelsConfig.model_validate({"tiers": {"t": tier}})
+    seen: list[dict[str, Any]] = []
+    settings = make_settings(aws_region="us-west-2")
+    llm = LiteLLM(settings, models=models, acompletion=fake_completion(ok("hi"), seen=seen))
+    await llm.complete(_req())
+    await _llm(ok("hi"), seen).complete(_req())
+    assert seen[0]["aws_region_name"] == "us-west-2"
+    assert "aws_region_name" not in seen[1]
+    assert llm.provider == "bedrock"
+
+
 async def test_the_tier_temperature_is_sent() -> None:
     tier = {"model": QWEN, "deployment": QWEN_OLLAMA, "max_tokens": 8, "temperature": 0}
     models = ModelsConfig.model_validate({"tiers": {"t": tier}})

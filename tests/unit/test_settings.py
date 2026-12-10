@@ -23,9 +23,25 @@ def test_fleetuw_env_is_read(monkeypatch: pytest.MonkeyPatch) -> None:
     assert Settings(_env_file=None).env == "onprem"
 
 
-def test_an_environment_without_adapters_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
-    # "aws" arrives with its adapters; until then it must not silently run on-prem ones.
+def test_aws_picks_its_models_file_and_reads_its_settings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setenv("FLEETUW_ENV", "aws")
+    monkeypatch.setenv("AWS_REGION", "us-west-2")
+    monkeypatch.setenv("S3_BUCKET_PREFIX", "nk-fleetuw-")
+    s = Settings(_env_file=None)
+    assert (s.env, s.models_path) == ("aws", Path("config/models/aws.yaml"))
+    assert (s.aws_region, s.s3_bucket_prefix) == ("us-west-2", "nk-fleetuw-")
+
+
+def test_aws_defaults() -> None:
+    s = Settings(_env_file=None)
+    assert (s.aws_region, s.s3_bucket_prefix) == ("us-east-1", "")
+
+
+def test_an_unknown_environment_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A typo must not silently run another environment's adapters.
+    monkeypatch.setenv("FLEETUW_ENV", "azure")
     with pytest.raises(ValidationError):
         Settings(_env_file=None)
 

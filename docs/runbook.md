@@ -72,9 +72,8 @@ adapters and that file:
 | Environment | Object store | LLM |
 |---|---|---|
 | `onprem` (compose default, the eval) | MinIO | live: Qwen3-VL-8B-Instruct on the host's Ollama |
+| `aws` (Fargate task, [AWS](#aws)) | S3 | live: Qwen3-VL-235B-A22B on Amazon Bedrock |
 | `ADAPTERS_PROFILE=test` (unit tests) | in memory | none bound; tests inject a scripted fake |
-
-`aws` (S3, Qwen3-VL-235B on Bedrock) is not built yet; `FLEETUW_ENV=aws` fails at start.
 
 **VINs are checked, not trusted.** A VIN the model read must appear in a flattened PDF's text
 layer, or, on a scan, be a valid VIN (17 characters, correct check digit). One that is not gets
@@ -129,6 +128,37 @@ the models file. `{placeholders}` are filled in by the code; `extract.user.md` c
 answer's JSON schema (`{schema}`), which constrained decoding alone never shows the model.
 `*.user.md` files are the instruction sent with the document. The dev override hot-reloads the API's source; after a prompt
 edit, `docker compose restart api`, then rerun the eval.
+
+## AWS
+
+`FLEETUW_ENV=aws` runs the same agent against S3 and Qwen3-VL-235B on Bedrock
+(`config/models/aws.yaml`). `fleetuw intake run SID` runs one submission straight from the
+inbox bucket and exits, so it works from a laptop and as a one-off Fargate task.
+
+| Variable | Example | Notes |
+|---|---|---|
+| `FLEETUW_ENV` | `aws` | S3 and Bedrock adapters |
+| `AWS_REGION` | `us-east-1` | buckets and Bedrock; ECS sets it in every task |
+| `S3_BUCKET_PREFIX` | `nk-fleetuw-` | real buckets are `<prefix>submissions-inbox`, `<prefix>artifacts` |
+
+No credentials are configured: boto3 uses the ECS task role on Fargate, and your AWS CLI login
+on a laptop. Leave `OTEL_EXPORTER_OTLP_ENDPOINT` unset; logs go to CloudWatch through the task
+definition's `awslogs` driver.
+
+### Check from a laptop first
+
+With your own credentials and no VPC, this tests S3 and Bedrock (including structured output)
+before any networking:
+
+```bash
+export FLEETUW_ENV=aws AWS_REGION=us-east-1 S3_BUCKET_PREFIX=<prefix>
+uv run fleetuw inbox drop SUB-2026-0002   # renders the package into S3 (blanks stay local)
+uv run fleetuw intake run SUB-2026-0002   # exit 0 done, 1 intake failed, 2 manifest missing
+aws s3 ls s3://<prefix>artifacts/extraction/SUB-2026-0002/
+```
+
+The task role needs `s3:GetObject` on the inbox, `s3:PutObject` and `s3:GetObject` on
+`artifacts/extraction/*`, and `bedrock:InvokeModel` on the Qwen model.
 
 ## Troubleshooting
 

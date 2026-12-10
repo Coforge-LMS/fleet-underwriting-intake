@@ -14,8 +14,9 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore", env_ignore_empty=True)
 
     # The deployment environment (FLEETUW_ENV). It picks the live adapters (wiring) and the
-    # model file, config/models/<env>.yaml. "aws" is added with the AWS adapters.
-    env: Literal["onprem"] = Field(
+    # model file, config/models/<env>.yaml: onprem (MinIO, Ollama, the inbox webhook) or aws
+    # (S3, Bedrock).
+    env: Literal["onprem", "aws"] = Field(
         default="onprem", validation_alias=AliasChoices("fleetuw_env", "env")
     )
     log_level: str = "INFO"
@@ -31,6 +32,14 @@ class Settings(BaseSettings):
     minio_secure: bool = False
     # Shared secret MinIO sends in the Authorization header of bucket notifications.
     minio_webhook_token: SecretStr | None = None
+
+    # ── AWS (FLEETUW_ENV=aws). Credentials come from boto3's default chain: the ECS task
+    # role on Fargate, your AWS CLI login on a laptop. Never set access keys here. ──
+    # Region of the buckets and Bedrock (ECS sets AWS_REGION in every task).
+    aws_region: str = "us-east-1"
+    # S3 bucket names are global, so the logical names (fleetuw.config.infra) get a prefix:
+    # "<prefix>submissions-inbox", "<prefix>artifacts". Refs keep the logical name.
+    s3_bucket_prefix: str = ""
 
     # Repository files. Relative paths resolve against the working directory (/app in images).
     config_dir: Path = Path("config")

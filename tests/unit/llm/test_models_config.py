@@ -8,6 +8,7 @@ from tests.support.llm import QWEN, QWEN_OLLAMA
 from tests.support.paths import CONFIG
 
 ONPREM = CONFIG / "models" / "onprem.yaml"
+AWS = CONFIG / "models" / "aws.yaml"
 
 
 def test_onprem_tiers_run_qwen_instruct_on_ollama() -> None:
@@ -26,6 +27,23 @@ def test_onprem_tiers_run_qwen_instruct_on_ollama() -> None:
 def test_onprem_sends_one_call_at_a_time() -> None:
     # Ollama answers one request at a time; queued calls would time out waiting.
     assert ModelsConfig.from_yaml(ONPREM).max_concurrency == 1
+
+
+def test_aws_tiers_run_qwen3_vl_235b_on_bedrock_within_its_output_limit() -> None:
+    cfg = ModelsConfig.from_yaml(AWS)
+    assert set(cfg.tiers) == set(ModelsConfig.from_yaml(ONPREM).tiers)  # intake asks for both
+    for tier in cfg.tiers.values():
+        assert tier.deployment == "bedrock/qwen.qwen3-vl-235b-a22b"
+        assert tier.temperature == 0
+        assert tier.max_tokens <= 8192  # Bedrock's output cap for this model
+        assert tier.context_window is None  # Ollama-only
+    assert cfg.max_concurrency is None
+
+
+def test_every_aws_model_is_priced() -> None:
+    pricing = Pricing.from_yaml(CONFIG / "pricing.yaml")
+    for tier in ModelsConfig.from_yaml(AWS).tiers.values():
+        assert pricing.model(tier.model).output > 0
 
 
 def test_temperature_and_concurrency_are_optional() -> None:

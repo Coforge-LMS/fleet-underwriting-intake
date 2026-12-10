@@ -3,6 +3,9 @@
 - ``onprem`` (compose, the extraction eval): MinIO, and the live LLM through LiteLLM (the
   models in ``config/models/onprem.yaml``: Qwen3-VL on Ollama, ADR-016) behind PII
   redaction, metering and tracing.
+- ``aws`` (intake on Fargate): S3 through boto3, and the
+  same LiteLLM chain routed to Qwen3-VL on Bedrock (``config/models/aws.yaml``). Credentials
+  come from the ECS task role; nothing secret is configured.
 - ``ADAPTERS_PROFILE=test`` overrides it: an in-memory store and no LLM, so nothing can reach
   a model (non-fillable PDFs come back as failed extractions). Tests pass their own
   ``store`` / ``llm``.
@@ -15,6 +18,7 @@ from fleetuw.adapters.documents.form_identifier import AcordFormIdentifier
 from fleetuw.adapters.llm.decorators import MeteredLLM, PiiRedactingLLM
 from fleetuw.adapters.llm.litellm_llm import LiteLLM
 from fleetuw.adapters.memory import InMemoryObjectStore
+from fleetuw.adapters.storage.s3_boto import S3ObjectStore
 from fleetuw.adapters.storage.s3_minio import MinioObjectStore
 from fleetuw.config.settings import Settings
 from fleetuw.domain.acord import AcordFormRegistry
@@ -25,6 +29,8 @@ from fleetuw.ports import DocumentExtractor, FormIdentifier, LLMProvider, Object
 def object_store(settings: Settings) -> ObjectStore:
     if settings.adapters_profile == "test":
         return InMemoryObjectStore()
+    if settings.env == "aws":
+        return S3ObjectStore(settings=settings)
     return MinioObjectStore(settings=settings)
 
 
