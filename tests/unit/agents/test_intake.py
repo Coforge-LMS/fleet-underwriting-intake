@@ -1,8 +1,12 @@
 """IntakeAgent end to end on in-memory adapters: fillable, flattened and scanned packages."""
 
+import hashlib
+import io
+import json
 from typing import Any
 
 import pytest
+from openpyxl import Workbook, load_workbook
 from pydantic import BaseModel
 
 from fleetuw.adapters.documents.extractors import VariantDispatchExtractor
@@ -19,7 +23,7 @@ from fleetuw.domain.extract import ExtractionPath, SubmissionExtract
 from fleetuw.observability.testing import install
 from fleetuw.ports.llm import LlmRequest, LlmUnavailableError
 from fleetuw.ports.storage import ObjectIntegrityError, get_model
-from fleetuw.seed.build import AcordRenderer, inbox_package
+from fleetuw.seed.build import SCHEDULE_NAME, AcordRenderer, inbox_package
 from fleetuw.seed.generate import World
 from tests.support.acord import registry
 from tests.support.factories import make_settings
@@ -34,9 +38,11 @@ RIDGELINE, SUMMIT, COASTAL = "SUB-2026-0001", "SUB-2026-0002", "SUB-2026-0008"
 
 
 class Rig:
-    def __init__(self, llm: ScriptedLLM, maps: AcordMaps) -> None:
+    def __init__(
+        self, llm: ScriptedLLM, maps: AcordMaps, store: InMemoryObjectStore | None = None
+    ) -> None:
         self.llm = llm
-        self.store = InMemoryObjectStore()
+        self.store = store or InMemoryObjectStore()
         self.agent = IntakeAgent(
             object_store=self.store,
             form_identifier=AcordFormIdentifier(SETTINGS, llm_provider=llm),
@@ -217,3 +223,78 @@ async def test_each_document_is_an_extraction_span_without_values(
         assert int(str(docs[name]["extraction.fields"])) > 0
     pii = {d.license.number for d in world.by_id(SUMMIT).extract.drivers if d.license is not None}
     assert not any(p in str(v) for a in docs.values() for v in a.values() for p in pii)
+
+
+Files = dict[str, tuple[bytes, str]]
+
+
+def _with_schedule(files: Files, data: bytes) -> Files:
+    """The package with its driver schedule replaced, and the manifest updated to match."""
+    files = {**files, SCHEDULE_NAME: (data, files[SCHEDULE_NAME][1])}
+    raw, ctype = files[MANIFEST_NAME]
+    manifest = json.loads(raw)
+    for f in manifest["files"]:
+        if f["name"] == SCHEDULE_NAME:
+            f.update(sha256=hashlib.sha256(data).hexdigest(), size=len(data))
+    files[MANIFEST_NAME] = (json.dumps(manifest).encode(), ctype)
+    return files
+
+
+def _workbook(sheet: str) -> bytes:
+    wb = Workbook()
+    assert wb.active is not None
+    wb.active.title = sheet
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+async def test_an_unreadable_driver_schedule_is_reported_not_fatal(
+    world: World, maps: AcordMaps, fake_renderer: AcordRenderer, llm_answers: dict[Any, Any]
+) -> None:
+    # A broker renamed the sheet: the PDFs still make the extract.
+    rig = Rig(scripted_reader(llm_answers), maps)
+    files = _with_schedule(_package(world, fake_renderer, RIDGELINE), _workbook("Sheet1"))
+    ref = await rig.drop(files, RIDGELINE)
+    result = await rig.agent.run(rig.input(RIDGELINE, ref))
+
+    assert result.extract_ref.key == f"extraction/{RIDGELINE}/run-1.json"
+    errors = (await rig.report(RIDGELINE)).schedule_errors
+    assert len(errors) == 1
+    assert errors[0].startswith(f"{SCHEDULE_NAME}: ")
+
+
+async def test_driver_schedule_row_errors_are_in_the_report(
+    world: World, maps: AcordMaps, fake_renderer: AcordRenderer, llm_answers: dict[Any, Any]
+) -> None:
+    files = _package(world, fake_renderer, RIDGELINE)
+    wb = load_workbook(io.BytesIO(files[SCHEDULE_NAME][0]))
+    wb["Drivers"]["D2"] = "not a date"  # Date of Birth, first driver
+    buf = io.BytesIO()
+    wb.save(buf)
+    rig = Rig(scripted_reader(llm_answers), maps)
+    ref = await rig.drop(_with_schedule(files, buf.getvalue()), RIDGELINE)
+    await rig.agent.run(rig.input(RIDGELINE, ref))
+
+    errors = (await rig.report(RIDGELINE)).schedule_errors
+    assert any(e.startswith("row 2 Date of Birth: ") for e in errors), errors
+
+
+class _ExtractWriteFails(InMemoryObjectStore):
+    async def put_bytes(self, bucket: str, key: str, data: bytes, **kw: Any) -> ObjectRef:
+        if bucket == ARTIFACTS_BUCKET and key.endswith(".json") and ".report." not in key:
+            raise ConnectionError("storage went away")
+        return await super().put_bytes(bucket, key, data, **kw)
+
+
+async def test_a_failed_extract_write_leaves_no_report_so_the_run_resumes(
+    world: World, maps: AcordMaps, fake_renderer: AcordRenderer, llm_answers: dict[Any, Any]
+) -> None:
+    # A report is the "done" marker that startup resume checks; it must not exist alone.
+    rig = Rig(scripted_reader(llm_answers), maps, _ExtractWriteFails())
+    ref = await rig.drop(_package(world, fake_renderer, RIDGELINE), RIDGELINE)
+    with pytest.raises(ConnectionError):
+        await rig.agent.run(rig.input(RIDGELINE, ref))
+    assert (
+        await rig.store.stat(ARTIFACTS_BUCKET, f"extraction/{RIDGELINE}/run-1.report.json") is None
+    )

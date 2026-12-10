@@ -1,7 +1,7 @@
 """``fleetuw intake``: run intake from the command line (the Fargate task's entrypoint on AWS).
 
 - ``run SID``: run one submission straight from the inbox, no queue. Exit 0 done, 1 intake
-  failed (the report is written), 2 manifest missing or invalid.
+  failed (the report is written), 2 manifest missing or invalid, 3 unexpected error (no report).
 """
 
 import asyncio
@@ -52,6 +52,14 @@ def intake_run(submission_id: Annotated[str, typer.Argument(help="e.g. SUB-2026-
         except (ObjectNotFoundError, ValidationError) as e:
             typer.echo(f"error: manifest {key} is missing or invalid: {e}", err=True)
             raise typer.Exit(2) from e
+        except Exception as e:
+            # Without s3:ListBucket, S3 answers a HEAD on a missing key with 403, not 404.
+            typer.echo(
+                f"error: cannot read manifest {key}: {e} "
+                "(if the key may be missing, the role needs s3:ListBucket on the inbox bucket)",
+                err=True,
+            )
+            raise typer.Exit(3) from e
         base = artifacts_base(inp.submission_id, inp.run_id)
         typer.echo(f"intake {inp.submission_id}/{inp.run_id} started")
         try:
@@ -59,6 +67,9 @@ def intake_run(submission_id: Annotated[str, typer.Argument(help="e.g. SUB-2026-
         except IntakeFailedError as e:
             typer.echo(f"intake failed: {e}", err=True)
             raise typer.Exit(1) from e
+        except Exception as e:
+            typer.echo(f"error: intake crashed, no report written: {e}", err=True)
+            raise typer.Exit(3) from e
         flags = ",".join(f.value for f in result.dq_flags) or "none"
         typer.echo(
             f"done: {result.vehicle_count} vehicles, {result.driver_count} drivers, "

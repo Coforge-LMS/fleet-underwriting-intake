@@ -43,7 +43,7 @@ Three buckets, created by `minio-init` from `src/fleetuw/config/infra.py`:
 |---|---|---|
 | `submissions-inbox/{SID}/` | `inbox drop` | The package intake reads: ACORDs, driver schedule (xlsx), loss runs, email (eml), `manifest.json` (its PUT triggers the webhook) |
 | `artifacts/extraction/{SID}/{run_id}.json` | intake | The `SubmissionExtract`, with per-field provenance |
-| `artifacts/extraction/{SID}/{run_id}.report.json` | intake | Per-document identification, path, errors, DQ details, conflicts, rejected values, cost |
+| `artifacts/extraction/{SID}/{run_id}.report.json` | intake | Per-document identification, path, errors, DQ details, conflicts, rejected values, driver schedule errors, cost. Written last: a run with a report is done |
 | `telemetry/otel/year=…/…/minute=…/` | OTel collector | `logs_*.json` and `traces_*.json` (OTLP JSON) |
 
 ### Useful options
@@ -153,11 +153,12 @@ before any networking:
 ```bash
 export FLEETUW_ENV=aws AWS_REGION=us-east-1 S3_BUCKET_PREFIX=<prefix>
 uv run fleetuw inbox drop SUB-2026-0002   # renders the package into S3 (blanks stay local)
-uv run fleetuw intake run SUB-2026-0002   # exit 0 done, 1 intake failed, 2 manifest missing
+uv run fleetuw intake run SUB-2026-0002   # exit 0 done, 1 intake failed, 2 manifest missing, 3 crash
 aws s3 ls s3://<prefix>artifacts/extraction/SUB-2026-0002/
 ```
 
-The task role needs `s3:GetObject` on the inbox, `s3:PutObject` and `s3:GetObject` on
+The task role needs `s3:GetObject` and `s3:ListBucket` on the inbox (without ListBucket a
+missing manifest reads as 403, not 404), `s3:PutObject` and `s3:GetObject` on
 `artifacts/extraction/*`, and `bedrock:InvokeModel` on the Qwen model.
 
 ## Troubleshooting
