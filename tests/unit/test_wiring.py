@@ -41,6 +41,13 @@ def test_onprem_stores_in_minio_through_the_s3_store() -> None:
     assert store.physical("artifacts") == "artifacts"
 
 
+def test_onprem_ignores_the_s3_bucket_prefix() -> None:
+    # MinIO's buckets are created without it (infra/minio/init.sh).
+    store = wiring.object_store(make_settings(s3_bucket_prefix="nk-fleetuw-"))
+    assert isinstance(store, S3ObjectStore)
+    assert store.physical("artifacts") == "artifacts"
+
+
 def test_aws_stores_in_s3_with_the_same_llm_chain(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("AWS_ACCESS_KEY_ID", "test")  # boto3 builds a client without calling
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "test")

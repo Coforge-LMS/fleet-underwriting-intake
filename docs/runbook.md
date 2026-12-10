@@ -176,7 +176,13 @@ uv run fleetuw intake worker --drain      # exits once the queue is empty
 | the run's report already exists | duplicate | deleted |
 | intake finished | done | deleted |
 | `IntakeFailedError` (no usable extract) | failed | deleted; the report says why |
-| any other error | retry | redelivered after the visibility timeout; dead-lettered after 3 |
+| any other error, reading the manifest included | retry | redelivered after the visibility timeout; dead-lettered after 3 |
+
+While intake runs, the worker extends the message's visibility by 900 s every 450 s, so a long
+run is not handed to a second worker. On stop, ECS sends SIGTERM: the worker finishes the
+current message, but ECS kills the task after its stop timeout (default 30 s, at most 120 s),
+and a run cut short is redelivered later. An idle worker may take up to 20 s (its long poll)
+to notice the stop.
 
 A message in `fleetuw-intake-dlq` failed three times: read the worker's log in CloudWatch for
 its message id, fix the cause, then redrive it from the SQS console.

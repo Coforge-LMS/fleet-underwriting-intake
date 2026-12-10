@@ -10,7 +10,8 @@ returns a content-pinned ref without downloading, a put of identical bytes can b
   Fargate, your AWS CLI login on a laptop. From a private subnet, requests reach S3 through
   the S3 gateway endpoint, with no internet route.
 - Bucket names: S3 names are global, so the logical names in ``fleetuw.config.infra``
-  (``submissions-inbox``, ``artifacts``) are stored as ``<S3_BUCKET_PREFIX><name>``. Every
+  (``submissions-inbox``, ``artifacts``) are stored as ``<S3_BUCKET_PREFIX><name>`` on AWS;
+  MinIO's buckets have no prefix. Every
   ``ObjectRef`` keeps the logical name, so the agent's code and artifacts are the same on
   both environments.
 
@@ -50,7 +51,8 @@ class S3ObjectStore:
         """``client`` replaces the boto3 S3 client (tests)."""
         s = settings or Settings()
         self.client = client or _client(s)
-        self.bucket_prefix = s.s3_bucket_prefix if bucket_prefix is None else bucket_prefix
+        default_prefix = s.s3_bucket_prefix if s.env == "aws" else ""  # MinIO's have none
+        self.bucket_prefix = default_prefix if bucket_prefix is None else bucket_prefix
 
     def physical(self, bucket: str) -> str:
         """The real S3 bucket behind a logical name."""

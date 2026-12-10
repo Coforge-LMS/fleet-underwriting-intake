@@ -99,7 +99,7 @@ def intake_worker(
     ] = False,
 ) -> None:
     """Run intake for each manifest notification on the inbox queue (INTAKE_QUEUE_URL)."""
-    from fleetuw.config import infra, wiring
+    from fleetuw.config import wiring
     from fleetuw.worker import IntakeWorker
 
     settings = Settings()
@@ -109,8 +109,7 @@ def intake_worker(
         store=adapters.object_store,
         queue=wiring.inbox_queue(settings),
         agent=_agent(adapters),
-        # S3 events carry the real bucket name, prefix included.
-        inbox_bucket=f"{settings.s3_bucket_prefix}{infra.INBOX_BUCKET}",
+        inbox_bucket=wiring.inbox_bucket_name(settings),
     )
 
     async def run() -> int:

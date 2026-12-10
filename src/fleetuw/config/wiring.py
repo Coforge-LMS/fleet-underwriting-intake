@@ -20,6 +20,7 @@ from fleetuw.adapters.llm.litellm_llm import LiteLLM
 from fleetuw.adapters.memory import InMemoryObjectStore
 from fleetuw.adapters.queue.sqs import SqsQueue
 from fleetuw.adapters.storage.s3_boto import S3ObjectStore
+from fleetuw.config.infra import INBOX_BUCKET
 from fleetuw.config.settings import Settings
 from fleetuw.documents.package import AcordMaps
 from fleetuw.domain.acord import AcordFormRegistry
@@ -37,6 +38,13 @@ def object_store(settings: Settings) -> ObjectStore:
     if settings.adapters_profile == "test":
         return InMemoryObjectStore()
     return S3ObjectStore(settings=settings)  # S3 or MinIO, by settings.env
+
+
+def inbox_bucket_name(settings: Settings) -> str:
+    """The inbox bucket name notifications carry: only the S3 store on AWS adds the prefix."""
+    if settings.env == "aws" and settings.adapters_profile != "test":
+        return f"{settings.s3_bucket_prefix}{INBOX_BUCKET}"
+    return INBOX_BUCKET
 
 
 def inbox_queue(settings: Settings) -> MessageQueue:

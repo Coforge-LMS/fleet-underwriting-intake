@@ -12,12 +12,12 @@ not an S3 event; manifest missing/invalid   REJECTED    deleted (retrying won't 
 the run's report is already in the store    DUPLICATE   deleted (at-least-once delivery)
 intake finished                             DONE        deleted
 ``IntakeFailedError``                       FAILED      deleted (report written; a person looks)
-any other error                             RETRY       left: redelivered, then dead-lettered
+any other error (reading the manifest too)  RETRY       left: redelivered, then dead-lettered
 ==========================================  ==========  ===========================
 
-While intake runs, a heartbeat extends the message's visibility timeout so a long run is not
-handed to a second worker. Duplicate runs would be harmless (same run id, same keys) but each
-costs Bedrock tokens.
+While intake runs, a heartbeat extends the message's visibility timeout (by ``extend_s``,
+every ``extend_s / 2`` by default) so a long run is not handed to a second worker.
+Duplicate runs would be harmless (same run id, same keys) but each costs Bedrock tokens.
 """
 
 import asyncio
@@ -99,16 +99,17 @@ class IntakeWorker:
         agent: Agent,
         inbox_bucket: str = INBOX_BUCKET,
         wait_s: int = 20,
-        heartbeat_s: float = 300,
+        heartbeat_s: float | None = None,
         extend_s: int = 900,
     ) -> None:
-        """``inbox_bucket``: the bucket name S3 events carry (the real, prefixed name on AWS)."""
+        """``inbox_bucket``: the bucket name S3 events carry (``wiring.inbox_bucket_name``).
+        ``heartbeat_s``: default ``extend_s / 2``, renewing well before the message reappears."""
         self._store = store
         self._queue = queue
         self._agent = agent
         self._inbox_bucket = inbox_bucket
         self._wait_s = wait_s
-        self._heartbeat_s = heartbeat_s
+        self._heartbeat_s = extend_s / 2 if heartbeat_s is None else heartbeat_s
         self._extend_s = extend_s
 
     async def run(self, *, drain: bool = False, stop: asyncio.Event | None = None) -> int:
@@ -162,6 +163,9 @@ class IntakeWorker:
         except (ObjectNotFoundError, ValidationError) as e:
             log.warning("inbox manifest rejected: %s: %s", key, e)
             return Outcome.REJECTED
+        except Exception:  # throttled or denied: not a bad manifest, so retry it
+            log.exception("inbox manifest %s could not be read; the message will be retried", key)
+            return Outcome.RETRY
         run = f"{inp.submission_id}/{inp.run_id}"
         report = f"{artifacts_base(inp.submission_id, inp.run_id)}.report.json"
         try:

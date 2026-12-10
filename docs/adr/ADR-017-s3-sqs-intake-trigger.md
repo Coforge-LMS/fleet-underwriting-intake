@@ -25,7 +25,10 @@ inbound route, as a Fargate task. Something has to hand it each new package.
    a redelivery targets the same keys. The worker skips a run whose report exists, which saves
    Bedrock tokens; this needs `s3:ListBucket` on the artifacts prefix, since without it S3
    answers a HEAD on a missing key with 403.
-6. **A heartbeat** extends the message's visibility while intake runs.
+6. **A heartbeat** extends the message's visibility while intake runs: by `extend_s`
+   (900 s), every `extend_s / 2` by default, so it renews well before the message reappears.
+   An error reading the manifest (throttled, denied) is retried, not rejected, and the loop
+   goes on.
 7. **`--drain`** makes the worker exit when the queue is empty, so a lab run is a one-off
    `run-task` that costs only its minutes. Without it the worker suits an ECS service.
 
@@ -34,6 +37,10 @@ inbound route, as a Fargate task. Something has to hand it each new package.
 - ✅ Failures are retried and then parked in a dead-letter queue instead of lost.
 - ⚠️ One more interface endpoint (SQS), billed hourly while it exists.
 - ⚠️ With `--drain`, a package that arrives after the task exits waits for the next run.
+- ⚠️ On SIGTERM the worker finishes the current message, but ECS kills the task after its
+  stop timeout (default 30 s, at most 120 s). A run cut short is redelivered after the
+  visibility timeout. An idle worker can also sit in a long poll (up to 20 s) before it
+  checks the stop flag.
 
 ## Alternatives considered
 - **A webhook on AWS** (API Gateway or an ALB in front of the API): needs an inbound path
