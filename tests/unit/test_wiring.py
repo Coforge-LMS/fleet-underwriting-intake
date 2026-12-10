@@ -23,7 +23,7 @@ def _chain(adapter: object) -> list[str]:
 
 
 @pytest.mark.parametrize(
-    ("profile", "store"), [(None, "MinioObjectStore"), ("test", "InMemoryObjectStore")]
+    ("profile", "store"), [(None, "S3ObjectStore"), ("test", "InMemoryObjectStore")]
 )
 def test_every_profile_builds_its_adapters(profile: str | None, store: str) -> None:
     adapters = wiring.build(make_settings(adapters_profile=profile))

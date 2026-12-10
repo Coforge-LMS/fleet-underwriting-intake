@@ -5,8 +5,12 @@
    PDFs that are not ACORD forms (loss runs) are listed in the report and skipped.
 3. The driver schedule (xlsx) fills in what the 127/163 do not carry.
 4. Assemble, run the DQ checks, write ``artifacts/extraction/{sid}/{run_id}.json`` (the
-   extract) and ``….report.json`` (per-document detail) *before* returning. The cost of
-   every LLM call is in the report, billed even when the extract is unusable.
+   extract), then ``….report.json`` (per-document detail) *before* returning. The report
+   goes last because callers read it as "this run is finished". The cost of every LLM call
+   is in the report, billed even when the extract is unusable.
+
+A transient LLM error (``LlmUnavailableError``) fails the whole run so the caller retries
+it; any other error in one document fails only that document.
 
 A plain async class with two callers, which both start from ``intake_input`` so a manifest
 gets the same run id either way: the API's inbox webhook runs it in the background on-prem
@@ -43,6 +47,7 @@ from fleetuw.ports.documents import (
     FormIdentifier,
     PdfVariant,
 )
+from fleetuw.ports.llm import LlmUnavailableError
 from fleetuw.ports.storage import ObjectNotFoundError, ObjectStore, get_model, put_model
 
 log = logging.getLogger(__name__)
@@ -161,14 +166,16 @@ class IntakeAgent:
     async def _extract_document(
         self, inp: IntakeInput, pdf: bytes, name: str, s: Span
     ) -> tuple[DocumentReport, DocumentExtraction | None, list[CostEntry]]:
-        # RuntimeError: a PDF PyMuPDF cannot open, or an LLM call that is unavailable
-        # (LlmUnavailableError) or misconfigured (LlmRequestError).
+        # RuntimeError: a PDF PyMuPDF cannot open, or a misconfigured LLM call
+        # (LlmRequestError). LlmUnavailableError is transient: it fails the run, to be retried.
         try:
             ident = await self._identifier.identify(
                 pdf,
                 filename=name,
                 idempotency_key=idempotency_key(inp.submission_id, inp.stage, f"{name}.identify"),
             )
+        except LlmUnavailableError:
+            raise
         except RuntimeError as e:
             # Variant and page count are unknown here; the error says why.
             unknown = FormIdentification(
@@ -191,6 +198,8 @@ class IntakeAgent:
                 variant=ident.variant,
                 idempotency_key=idempotency_key(inp.submission_id, inp.stage, f"{name}.extract"),
             )
+        except LlmUnavailableError:
+            raise
         except RuntimeError as e:
             return self._failed(inp, name, ident, spent, e)
         spent += got.cost_entries
@@ -219,21 +228,31 @@ class IntakeAgent:
             )
         pdfs = [f for f in manifest.files if f.kind is FileKind.PDF]
         sheets = [f for f in manifest.files if f.kind is FileKind.SPREADSHEET]
-        results = await asyncio.gather(
-            *(self._document(inp, self._ref(inp.manifest_ref, f), f.name) for f in pdfs)
-        )
+        # Before the PDFs: a bad sheet (MapError) must fail before any LLM spend.
+        schedule = schedule_key = None
+        if sheets:
+            ref = self._ref(inp.manifest_ref, sheets[0])
+            schedule = read_schedule(await self._store.get_bytes(ref))
+            schedule_key = ref.key
+        # A TaskGroup cancels the other documents when one raises, so none keeps spending.
+        try:
+            async with asyncio.TaskGroup() as tg:
+                tasks = [
+                    tg.create_task(self._document(inp, self._ref(inp.manifest_ref, f), f.name))
+                    for f in pdfs
+                ]
+        except ExceptionGroup as eg:  # callers catch the document's own error type
+            raise eg.exceptions[0] from eg
+        results = [t.result() for t in tasks]
         spent = [e for _, _, entries in results for e in entries]
         sources = [
             SourceDocument(r.name, self._ref(inp.manifest_ref, f).key, got)
             for (r, got, _), f in zip(results, pdfs, strict=True)
             if got is not None
         ]
-        schedule = schedule_key = None
-        if sheets:
-            ref = self._ref(inp.manifest_ref, sheets[0])
-            schedule = read_schedule(await self._store.get_bytes(ref))
-            schedule_key = ref.key
         assembly = assemble(sources, schedule=schedule, schedule_key=schedule_key)
+        if schedule is not None:  # rows or cells the sheet could not read
+            assembly.rejected += [f"{schedule_key}: {e}" for e in schedule.errors]
 
         reports = [r for r, _, _ in results]
         acord = [r for r in reports if r.identification.acord]
@@ -263,14 +282,17 @@ class IntakeAgent:
             cost=cost,
         )
         base = artifacts_base(inp.submission_id, inp.run_id)
-        await put_model(self._store, ARTIFACTS_BUCKET, f"{base}.report.json", report)
+        report_key = f"{base}.report.json"
         extract = assembly.extract
         if extract is None:
+            await put_model(self._store, ARTIFACTS_BUCKET, report_key, report)
             raise IntakeFailedError(
                 f"{inp.submission_id}: no usable extract ({'; '.join(assembly.errors)}); "
-                f"see {ARTIFACTS_BUCKET}/{base}.report.json"
+                f"see {ARTIFACTS_BUCKET}/{report_key}"
             )
+        # The report last: its presence tells the worker and the API resume the run is done.
         extract_ref = await put_model(self._store, ARTIFACTS_BUCKET, f"{base}.json", extract)
+        await put_model(self._store, ARTIFACTS_BUCKET, report_key, report)
         log.info("intake %s: %d documents, flags=%s, $%s", inp.submission_id, len(acord),
                  [f.value for f in dq.flags], cost.total_usd)  # fmt: skip
         return IntakeResult(

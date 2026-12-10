@@ -12,7 +12,8 @@ not an S3 event; manifest missing/invalid   REJECTED    deleted (retrying won't 
 the run's report is already in the store    DUPLICATE   deleted (at-least-once delivery)
 intake finished                             DONE        deleted
 ``IntakeFailedError``                       FAILED      deleted (report written; a person looks)
-any other error                             RETRY       left: redelivered, then dead-lettered
+package file missing/changed, bad schedule  FAILED      deleted (retrying won't fix it)
+any other error (e.g. LLM unavailable)      RETRY       left: redelivered, then dead-lettered
 ==========================================  ==========  ===========================
 
 While intake runs, a heartbeat extends the message's visibility timeout so a long run is not
@@ -32,9 +33,10 @@ from fleetuw.agents.intake import IntakeFailedError, artifacts_base, intake_inpu
 from fleetuw.config.infra import ARTIFACTS_BUCKET, INBOX_BUCKET
 from fleetuw.contracts.activities import IntakeInput, IntakeResult
 from fleetuw.contracts.s3_events import S3Event, manifest_keys
+from fleetuw.documents.fieldmap import MapError
 from fleetuw.observability.tracing import span
 from fleetuw.ports.queue import MessageQueue, QueueMessage
-from fleetuw.ports.storage import ObjectNotFoundError, ObjectStore
+from fleetuw.ports.storage import ObjectIntegrityError, ObjectNotFoundError, ObjectStore
 
 log = logging.getLogger("fleetuw.worker")
 
@@ -138,8 +140,10 @@ class IntakeWorker:
             attrs = {"fleetuw.submission_id": inp.submission_id, "fleetuw.run_id": inp.run_id}
             with span("intake", **attrs):
                 result = await self._with_heartbeat(message, inp)
-        except IntakeFailedError as e:
-            log.warning("intake %s failed: %s", run, e)
+        except (IntakeFailedError, ObjectNotFoundError, ObjectIntegrityError, MapError) as e:
+            # No usable extract, a package file missing or changed since its manifest, or a
+            # driver schedule that is not one: a retry would fail the same way, at full cost.
+            log.warning("intake %s failed: %s: %s", run, type(e).__name__, e)
             return Outcome.FAILED
         except Exception:
             log.exception("intake %s errored; the message will be retried", run)

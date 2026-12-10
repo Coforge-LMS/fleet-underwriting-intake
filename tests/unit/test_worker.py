@@ -15,7 +15,9 @@ from fleetuw.agents.intake import IntakeFailedError, artifacts_base
 from fleetuw.config.infra import ARTIFACTS_BUCKET, INBOX_BUCKET
 from fleetuw.contracts.activities import IntakeInput, IntakeResult
 from fleetuw.contracts.refs import ObjectRef
+from fleetuw.documents.fieldmap import MapError
 from fleetuw.ports.queue import QueueMessage
+from fleetuw.ports.storage import ObjectIntegrityError, ObjectNotFoundError
 from fleetuw.worker import IntakeWorker, Outcome
 from tests.support.aws import ManualClock
 from tests.support.factories import SHA
@@ -206,6 +208,24 @@ async def test_intake_failed_is_deleted_because_a_person_must_look(
     await put_manifest(store)
     queue.send(s3_event(f"{RIDGELINE}/manifest.json"))
     agent = FakeAgent(error=IntakeFailedError("no usable extract"))
+    assert await worker(store, queue, agent).handle(await only_message(queue)) is Outcome.FAILED
+    assert len(queue.deleted) == 1
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        ObjectNotFoundError("SUB/acord125.pdf"),  # listed in the manifest, never uploaded
+        ObjectIntegrityError("SUB/acord125.pdf changed since the ref was issued"),
+        MapError("driver schedule has no 'Drivers' sheet"),
+    ],
+)
+async def test_a_package_a_retry_cannot_fix_is_failed_and_deleted(
+    store: InMemoryObjectStore, queue: SpyQueue, error: Exception
+) -> None:
+    await put_manifest(store)
+    queue.send(s3_event(f"{RIDGELINE}/manifest.json"))
+    agent = FakeAgent(error=error)
     assert await worker(store, queue, agent).handle(await only_message(queue)) is Outcome.FAILED
     assert len(queue.deleted) == 1
 

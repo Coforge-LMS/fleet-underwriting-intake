@@ -176,7 +176,8 @@ uv run fleetuw intake worker --drain      # exits once the queue is empty
 | the run's report already exists | duplicate | deleted |
 | intake finished | done | deleted |
 | `IntakeFailedError` (no usable extract) | failed | deleted; the report says why |
-| any other error | retry | redelivered after the visibility timeout; dead-lettered after 3 |
+| a package file missing or changed since the manifest; a driver schedule that is not one | failed | deleted; the worker log says why |
+| any other error (e.g. the LLM is throttled or down) | retry | redelivered after the visibility timeout; dead-lettered after 3 |
 
 A message in `fleetuw-intake-dlq` failed three times: read the worker's log in CloudWatch for
 its message id, fix the cause, then redrive it from the SQS console.

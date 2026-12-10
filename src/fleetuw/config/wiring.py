@@ -1,8 +1,8 @@
 """Composition root: the adapter behind each port, for the environment (``FLEETUW_ENV``).
 
-- ``onprem`` (compose, the extraction eval): MinIO, and the live LLM through LiteLLM (the
-  models in ``config/models/onprem.yaml``: Qwen3-VL on Ollama, ADR-016) behind PII
-  redaction, metering and tracing.
+- ``onprem`` (compose, the extraction eval): MinIO (``S3ObjectStore`` over boto3), and the
+  live LLM through LiteLLM (the models in ``config/models/onprem.yaml``: Qwen3-VL on Ollama,
+  ADR-016) behind PII redaction, metering and tracing.
 - ``aws`` (the intake worker on Fargate): S3 and the SQS inbox queue through boto3, and the
   same LiteLLM chain routed to Qwen3-VL on Bedrock (``config/models/aws.yaml``). Credentials
   come from the ECS task role; nothing secret is configured.
@@ -19,8 +19,7 @@ from fleetuw.adapters.llm.decorators import MeteredLLM, PiiRedactingLLM
 from fleetuw.adapters.llm.litellm_llm import LiteLLM
 from fleetuw.adapters.memory import InMemoryObjectStore, InMemoryQueue
 from fleetuw.adapters.queue.sqs import SqsQueue
-from fleetuw.adapters.storage.s3_boto import S3ObjectStore
-from fleetuw.adapters.storage.s3_minio import MinioObjectStore
+from fleetuw.adapters.storage.s3_boto import S3ObjectStore, minio_client
 from fleetuw.config.settings import Settings
 from fleetuw.domain.acord import AcordFormRegistry
 from fleetuw.observability.tracing import TracedLLM
@@ -38,7 +37,7 @@ def object_store(settings: Settings) -> ObjectStore:
         return InMemoryObjectStore()
     if settings.env == "aws":
         return S3ObjectStore(settings=settings)
-    return MinioObjectStore(settings=settings)
+    return S3ObjectStore(settings=settings, client=minio_client(settings), bucket_prefix="")
 
 
 def inbox_queue(settings: Settings) -> MessageQueue:

@@ -1,8 +1,12 @@
 """IntakeAgent end to end on in-memory adapters: fillable, flattened and scanned packages."""
 
+import hashlib
+import io
+import json
 from typing import Any
 
 import pytest
+from openpyxl import load_workbook
 from pydantic import BaseModel
 
 from fleetuw.adapters.documents.extractors import VariantDispatchExtractor
@@ -13,13 +17,15 @@ from fleetuw.config.infra import ARTIFACTS_BUCKET, INBOX_BUCKET
 from fleetuw.contracts.activities import IntakeInput
 from fleetuw.contracts.manifest import MANIFEST_NAME, SubmissionManifest
 from fleetuw.contracts.refs import ObjectRef
+from fleetuw.documents.fieldmap import MapError
 from fleetuw.documents.package import AcordMaps
+from fleetuw.documents.schedule import HEADERS
 from fleetuw.domain.decision import DqFlag
 from fleetuw.domain.extract import ExtractionPath, SubmissionExtract
 from fleetuw.observability.testing import install
 from fleetuw.ports.llm import LlmRequest, LlmUnavailableError
 from fleetuw.ports.storage import ObjectIntegrityError, get_model
-from fleetuw.seed.build import AcordRenderer, inbox_package
+from fleetuw.seed.build import SCHEDULE_NAME, AcordRenderer, inbox_package
 from fleetuw.seed.generate import World
 from tests.support.acord import registry
 from tests.support.factories import make_settings
@@ -34,9 +40,11 @@ RIDGELINE, SUMMIT, COASTAL = "SUB-2026-0001", "SUB-2026-0002", "SUB-2026-0008"
 
 
 class Rig:
-    def __init__(self, llm: ScriptedLLM, maps: AcordMaps) -> None:
+    def __init__(
+        self, llm: ScriptedLLM, maps: AcordMaps, store: InMemoryObjectStore | None = None
+    ) -> None:
         self.llm = llm
-        self.store = InMemoryObjectStore()
+        self.store = store or InMemoryObjectStore()
         self.agent = IntakeAgent(
             object_store=self.store,
             form_identifier=AcordFormIdentifier(SETTINGS, llm_provider=llm),
@@ -73,6 +81,25 @@ def llm_answers(
 
 def _package(world: World, renderer: AcordRenderer, sid: str) -> dict[str, tuple[bytes, str]]:
     return inbox_package(world.by_id(sid), renderer, AS_OF)
+
+
+def _replace(files: dict[str, tuple[bytes, str]], name: str, data: bytes) -> None:
+    """Swap one file's bytes and re-pin it in the manifest, as a broker's own file would be."""
+    files[name] = (data, files[name][1])
+    manifest = json.loads(files[MANIFEST_NAME][0])
+    for f in manifest["files"]:
+        if f["name"] == name:
+            f.update(sha256=hashlib.sha256(data).hexdigest(), size=len(data))
+    files[MANIFEST_NAME] = (json.dumps(manifest).encode(), files[MANIFEST_NAME][1])
+
+
+class ExtractWriteFails(InMemoryObjectStore):
+    """S3 throttles the extract's write (``SlowDown``) after the documents were read."""
+
+    async def put_bytes(self, bucket: str, key: str, data: bytes, **kw: Any) -> ObjectRef:
+        if bucket == ARTIFACTS_BUCKET and not key.endswith(".report.json"):
+            raise RuntimeError("SlowDown")
+        return await super().put_bytes(bucket, key, data, **kw)
 
 
 async def test_fillable_package_is_exact_and_free(
@@ -172,7 +199,7 @@ async def test_no_usable_extract_raises_after_writing_the_billed_report(
     assert manifest.submission_id == COASTAL
 
 
-async def test_an_unavailable_llm_fails_one_document_not_the_run(
+async def test_an_unavailable_llm_fails_the_run_so_it_is_retried(
     world: World, maps: AcordMaps, fake_renderer: AcordRenderer, llm_answers: dict[Any, Any]
 ) -> None:
     reader = scripted_reader(llm_answers)
@@ -186,15 +213,58 @@ async def test_an_unavailable_llm_fails_one_document_not_the_run(
     reader.answer = answer
     rig = Rig(reader, maps)
     ref = await rig.drop(_package(world, fake_renderer, SUMMIT), SUMMIT)
-    result = await rig.agent.run(rig.input(SUMMIT, ref))
 
-    assert DqFlag.DQ_LOW_CONFIDENCE in result.dq_flags
-    assert DqFlag.DQ_UNKNOWN_FORM_EDITION not in result.dq_flags
-    failed = [d for d in (await rig.report(SUMMIT)).documents if d.errors]
-    assert [d.name for d in failed] == ["acord163_p1.pdf"]
-    assert failed[0].identification.edition is not None  # identified, then extraction failed
-    assert failed[0].errors == ["LlmUnavailableError: LLM returned 429: rate limited"]
-    assert result.cost.entries > 0  # the other documents are still billed
+    with pytest.raises(LlmUnavailableError):
+        await rig.agent.run(rig.input(SUMMIT, ref))
+
+    # No report: the worker and the API resume see an unfinished run and run it again.
+    assert await rig.store.stat(ARTIFACTS_BUCKET, f"extraction/{SUMMIT}/run-1.report.json") is None
+
+
+async def test_the_report_is_written_after_the_extract(
+    world: World, maps: AcordMaps, fake_renderer: AcordRenderer, llm_answers: dict[Any, Any]
+) -> None:
+    rig = Rig(scripted_reader(llm_answers), maps, ExtractWriteFails())
+    ref = await rig.drop(_package(world, fake_renderer, RIDGELINE), RIDGELINE)
+
+    with pytest.raises(RuntimeError, match="SlowDown"):
+        await rig.agent.run(rig.input(RIDGELINE, ref))
+
+    # A report would mark the run done and its redelivery a duplicate, with no extract.
+    key = f"extraction/{RIDGELINE}/run-1.report.json"
+    assert await rig.store.stat(ARTIFACTS_BUCKET, key) is None
+
+
+async def test_a_bad_driver_schedule_fails_before_any_llm_call(
+    world: World, maps: AcordMaps, fake_renderer: AcordRenderer, llm_answers: dict[Any, Any]
+) -> None:
+    rig = Rig(scripted_reader(llm_answers), maps)
+    files = _package(world, fake_renderer, SUMMIT)
+    _replace(files, SCHEDULE_NAME, b"Driver #,First Name\n1,Ann\n")  # a CSV, not an xlsx
+    ref = await rig.drop(files, SUMMIT)
+
+    with pytest.raises(MapError, match="not an xlsx"):
+        await rig.agent.run(rig.input(SUMMIT, ref))
+
+    assert rig.llm.requests == []
+
+
+async def test_unreadable_schedule_cells_are_listed_in_the_report(
+    world: World, maps: AcordMaps, fake_renderer: AcordRenderer, llm_answers: dict[Any, Any]
+) -> None:
+    rig = Rig(scripted_reader(llm_answers), maps)
+    files = _package(world, fake_renderer, RIDGELINE)
+    wb = load_workbook(io.BytesIO(files[SCHEDULE_NAME][0]))
+    wb["Drivers"].cell(row=2, column=HEADERS.index("Hire Date") + 1, value="TBD")
+    buf = io.BytesIO()
+    wb.save(buf)
+    _replace(files, SCHEDULE_NAME, buf.getvalue())
+    ref = await rig.drop(files, RIDGELINE)
+
+    await rig.agent.run(rig.input(RIDGELINE, ref))
+
+    rejected = (await rig.report(RIDGELINE)).rejected
+    assert any("row 2 Hire Date" in r for r in rejected), rejected
 
 
 async def test_each_document_is_an_extraction_span_without_values(

@@ -127,11 +127,20 @@ def write_schedule(drivers: Sequence[Mapping[str, Any]], *, title: str, created:
 
 
 def read_schedule(data: bytes) -> ReadResult:
-    """Rows back to ``drivers[i]`` values, keyed by the driver number in column 1."""
+    """Rows back to ``drivers[i]`` values, keyed by the driver number in column 1.
+
+    ``MapError`` when the file is not a driver schedule (not an xlsx, no Drivers sheet, wrong
+    header): retrying cannot fix that.
+    """
     result = ReadResult()
     slots = result.items.setdefault(GROUP_PATH, {})
-    wb = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
     try:
+        wb = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+    except zipfile.BadZipFile as e:
+        raise MapError(f"driver schedule is not an xlsx file: {e}") from e
+    try:
+        if SHEET not in wb.sheetnames:
+            raise MapError(f"driver schedule has no {SHEET!r} sheet (sheets: {wb.sheetnames})")
         ws = wb[SHEET]
         rows = ws.iter_rows(values_only=True)
         header = tuple(next(rows, ()))

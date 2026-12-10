@@ -17,7 +17,6 @@ dependencies = [
     "faker>=40.63.0",
     "openpyxl>=3.1.5",
     "pillow>=13.0.0",
-    "minio>=7.2.20",
     "opentelemetry-sdk>=1.45.3",
     "opentelemetry-exporter-otlp-proto-grpc>=1.45.3",
     "opentelemetry-instrumentation-fastapi>=0.66b3",
@@ -40,7 +39,6 @@ dev = [
     "ruff>=0.9",
     "mypy>=1.14",
     "types-pyyaml>=6.0",
-    "minio>=7.2",
     "hypothesis>=6.120",
     "types-openpyxl>=3.1.5.20261122",
     "import-linter>=2.17",
@@ -82,7 +80,7 @@ files = ["src", "tests"]
 plugins = ["pydantic.mypy"]
 
 [[tool.mypy.overrides]]
-module = ["minio.*", "boto3.*", "botocore.*"]
+module = ["boto3.*", "botocore.*"]
 ignore_missing_imports = true
 
 # PyMuPDF's inline annotations are partial (Document(), Page.insert_image(), tobytes() are
@@ -172,12 +170,11 @@ ignore_imports = ["fleetuw.config.wiring -> fleetuw.adapters.**"]
 name = "infrastructure clients stay in adapters and the composition roots"
 type = "forbidden"
 source_modules = ["fleetuw.*"]
-forbidden_modules = ["minio", "litellm", "openai", "boto3", "botocore"]
+forbidden_modules = ["litellm", "openai", "boto3", "botocore"]
 allow_indirect_imports = true
 ignore_imports = [
     "fleetuw.adapters.** -> boto3",
     "fleetuw.adapters.** -> botocore",
-    "fleetuw.adapters.** -> minio",
     "fleetuw.adapters.** -> litellm",
     "fleetuw.adapters.** -> openai",
 ]

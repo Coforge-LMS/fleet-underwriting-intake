@@ -1,8 +1,9 @@
-"""ObjectStore over Amazon S3 with boto3 (FLEETUW_ENV=aws).
+"""ObjectStore over the S3 API with boto3: Amazon S3 (FLEETUW_ENV=aws) or MinIO (onprem,
+ADR-004, through ``minio_client``).
 
-Same behaviour as ``MinioObjectStore``: the sha256 of every object is stored as user metadata
-(``x-amz-meta-sha256``), so ``stat`` returns a content-pinned ref without downloading, and
-reads are checked against the ref. Two differences:
+The sha256 of every object is stored as user metadata (``x-amz-meta-sha256``), so ``stat``
+returns a content-pinned ref without downloading, a put of identical bytes can be skipped
+(seeding is idempotent), and reads are checked against the ref. On AWS:
 
 - Credentials: none are configured. boto3 finds them itself: the ECS task role on Fargate,
   your AWS CLI login on a laptop. From a private subnet, requests reach S3 through the S3
@@ -26,6 +27,7 @@ from collections.abc import Mapping
 from typing import Any
 
 import boto3
+from botocore.config import Config
 from botocore.exceptions import ClientError
 
 from fleetuw.config.settings import Settings
@@ -34,6 +36,24 @@ from fleetuw.ports.storage import ObjectIntegrityError, ObjectNotFoundError
 
 SHA_META = "sha256"
 _MISSING = frozenset({"NoSuchKey", "NoSuchBucket", "404", "NotFound"})
+
+
+def minio_client(settings: Settings) -> Any:
+    """A boto3 S3 client for the compose MinIO (``MINIO_*`` settings)."""
+    scheme = "https" if settings.minio_secure else "http"
+    return boto3.client(
+        "s3",
+        endpoint_url=f"{scheme}://{settings.minio_endpoint}",
+        aws_access_key_id=settings.minio_access_key,
+        aws_secret_access_key=settings.minio_secret_key.get_secret_value(),
+        region_name="us-east-1",  # MinIO's default region
+        # "minio:9000" is not a DNS bucket host; checksums only where S3 requires them.
+        config=Config(
+            s3={"addressing_style": "path"},
+            request_checksum_calculation="when_required",
+            response_checksum_validation="when_required",
+        ),
+    )
 
 
 class S3ObjectStore:
