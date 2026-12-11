@@ -7,14 +7,18 @@ Description: >-
 Parameters:
   BucketPrefix:
     Type: String
-    Description: Bucket names are <prefix>submissions-inbox and <prefix>artifacts (S3_BUCKET_PREFIX).
-    AllowedPattern: "[a-z0-9][a-z0-9.-]*-"
+    Description: >-
+      Every name starts with it (S3_BUCKET_PREFIX), e.g. cohort2-team-natalie-underwriting-:
+      <prefix>submissions-inbox, <prefix>intake (queue, cluster), <prefix>worker,
+      <prefix>collector. At most 42 characters, so <prefix>collector-every-minute fits 64.
+    AllowedPattern: "[a-z][a-z0-9-]*-"
+    MaxLength: 42
   AvailabilityZone:
     Type: AWS::EC2::AvailabilityZone::Name
     Description: The worker's zone. It must offer the Bedrock endpoint; the script picks one.
   ImageTag:
     Type: String
-    Description: The worker image's tag in the fleetuw repository (the git commit).
+    Description: The worker image's tag in the <prefix>worker repository (the git commit).
   TestmailParameterPath:
     Type: String
     Description: >-
@@ -41,17 +45,17 @@ Mappings:
       Id: qwen.qwen3-vl-235b-a22b # config/models/aws.yaml; the task role may invoke only this
 
 Resources:
-  # ── Queues: the inbox bucket notifies fleetuw-intake on every manifest.json ───────────────
+  # ── Queues: the inbox bucket notifies <prefix>intake on every manifest.json ───────────────
   DeadLetterQueue:
     Type: AWS::SQS::Queue
     Properties:
-      QueueName: fleetuw-intake-dlq
+      QueueName: !Sub "${BucketPrefix}intake-dlq"
       MessageRetentionPeriod: 1209600 # 14 days
 
   IntakeQueue:
     Type: AWS::SQS::Queue
     Properties:
-      QueueName: fleetuw-intake
+      QueueName: !Sub "${BucketPrefix}intake"
       VisibilityTimeout: 900 # the worker's first heartbeat comes at 450 s
       ReceiveMessageWaitTimeSeconds: 20
       RedrivePolicy:
@@ -167,13 +171,13 @@ Resources:
   CollectorLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
-      LogGroupName: /aws/lambda/fleetuw-testmail-collector
+      LogGroupName: !Sub "/aws/lambda/${BucketPrefix}collector"
       RetentionInDays: 14
 
   Collector:
     Type: AWS::Lambda::Function
     Properties:
-      FunctionName: fleetuw-testmail-collector
+      FunctionName: !Sub "${BucketPrefix}collector"
       Description: testmail.app emails -> inbox packages (infra/testmail-collector)
       Runtime: python3.12
       Architectures: [arm64]
@@ -228,7 +232,7 @@ Resources:
   CollectorEveryMinute:
     Type: AWS::Scheduler::Schedule
     Properties:
-      Name: fleetuw-testmail-every-minute
+      Name: !Sub "${BucketPrefix}collector-every-minute"
       ScheduleExpression: rate(1 minute)
       FlexibleTimeWindow: { Mode: "OFF" }
       State: !Ref CollectorSchedule
@@ -301,7 +305,7 @@ Resources:
       CidrBlock: 10.42.0.0/16
       EnableDnsSupport: true # both needed for the interface endpoints' private DNS
       EnableDnsHostnames: true
-      Tags: [{ Key: Name, Value: fleetuw }]
+      Tags: [{ Key: Name, Value: !Sub "${BucketPrefix}intake" }]
 
   Subnet:
     Type: AWS::EC2::Subnet
@@ -309,13 +313,13 @@ Resources:
       VpcId: !Ref Vpc
       CidrBlock: 10.42.1.0/24
       AvailabilityZone: !Ref AvailabilityZone
-      Tags: [{ Key: Name, Value: fleetuw }]
+      Tags: [{ Key: Name, Value: !Sub "${BucketPrefix}intake" }]
 
   RouteTable: # only the local route: the subnet is private
     Type: AWS::EC2::RouteTable
     Properties:
       VpcId: !Ref Vpc
-      Tags: [{ Key: Name, Value: fleetuw }]
+      Tags: [{ Key: Name, Value: !Sub "${BucketPrefix}intake" }]
 
   SubnetRouteTable:
     Type: AWS::EC2::SubnetRouteTableAssociation
@@ -326,18 +330,18 @@ Resources:
   EndpointSecurityGroup:
     Type: AWS::EC2::SecurityGroup
     Properties:
-      GroupDescription: HTTPS from the fleetuw VPC to AWS service endpoints
+      GroupDescription: HTTPS from the intake VPC to AWS service endpoints
       VpcId: !Ref Vpc
       SecurityGroupIngress:
         - { IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 10.42.0.0/16 }
-      Tags: [{ Key: Name, Value: fleetuw-endpoints }]
+      Tags: [{ Key: Name, Value: !Sub "${BucketPrefix}endpoints" }]
 
   TaskSecurityGroup:
     Type: AWS::EC2::SecurityGroup
     Properties:
       GroupDescription: fleetuw intake worker, no inbound
       VpcId: !Ref Vpc
-      Tags: [{ Key: Name, Value: fleetuw-task }]
+      Tags: [{ Key: Name, Value: !Sub "${BucketPrefix}worker" }]
 
   S3Endpoint: # free; also carries the image layers ECR keeps in S3
     Type: AWS::EC2::VPCEndpoint
@@ -401,25 +405,25 @@ Resources:
   Repository:
     Type: AWS::ECR::Repository
     Properties:
-      RepositoryName: fleetuw
+      RepositoryName: !Sub "${BucketPrefix}worker"
       ImageScanningConfiguration: { ScanOnPush: true }
       EmptyOnDelete: true
 
   LogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
-      LogGroupName: /ecs/fleetuw-intake
+      LogGroupName: !Sub "/ecs/${BucketPrefix}worker"
       RetentionInDays: 14
 
   Cluster:
     Type: AWS::ECS::Cluster
     Properties:
-      ClusterName: fleetuw
+      ClusterName: !Sub "${BucketPrefix}intake"
 
   TaskDefinition:
     Type: AWS::ECS::TaskDefinition
     Properties:
-      Family: fleetuw-intake
+      Family: !Sub "${BucketPrefix}worker"
       NetworkMode: awsvpc
       RequiresCompatibilities: [FARGATE]
       Cpu: "1024"
@@ -451,7 +455,7 @@ Resources:
   WorkerService: # keeps WorkerCount workers running; ECS restarts one that stops
     Type: AWS::ECS::Service
     Properties:
-      ServiceName: fleetuw-intake-worker
+      ServiceName: !Sub "${BucketPrefix}worker"
       Cluster: !Ref Cluster
       TaskDefinition: !Ref TaskDefinition
       LaunchType: FARGATE

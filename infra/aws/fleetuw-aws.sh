@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The fleetuw intake pipeline on AWS (docs/aws-runbook.md). The resources are the CloudFormation
-# stack "fleetuw" (infra/aws/fleetuw.yaml); this script does what CloudFormation cannot.
+# stack "<prefix>pipeline" (infra/aws/fleetuw.yaml); this script does what CloudFormation cannot.
 #
 #   infra/aws/fleetuw-aws.sh up     deploy or update the stack, push the worker image, upload the
 #                                   email collector's code
@@ -10,13 +10,13 @@
 #
 # Uses your AWS CLI login, e.g. `aws sso login --profile coforge-sandbox` and
 # AWS_PROFILE=coforge-sandbox. Optional: AWS_REGION (default: the profile's region),
-# S3_BUCKET_PREFIX (default: fleetuw-<account id>-). For `up`, each kept from the last deploy
+# S3_BUCKET_PREFIX (every name's prefix, e.g. cohort2-team-natalie-underwriting-; default:
+# fleetuw-<account id>-; the same value every time). For `up`, each kept from the last deploy
 # when not set: TESTMAIL_PARAMETER_PATH (where Parameter Store holds the collector's apikey,
 # namespace and allowed-senders; first default /fleetuw/testmail/), COLLECTOR_SCHEDULE=ENABLED
 # or DISABLED (first DISABLED), WORKER_COUNT=1 or 0 for the always-on worker (first 0).
 set -euo pipefail
 
-STACK=fleetuw
 TESTMAIL_SETTINGS="apikey namespace allowed-senders" # what the collector reads; apikey a SecureString
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 
@@ -41,7 +41,8 @@ cfg() {
   export AWS_REGION=$REGION AWS_DEFAULT_REGION=$REGION
   ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
   PREFIX=${S3_BUCKET_PREFIX:-fleetuw-$ACCOUNT-}
-  echo "account $ACCOUNT, region $REGION, stack $STACK, bucket prefix $PREFIX"
+  STACK="${PREFIX}pipeline"
+  echo "account $ACCOUNT, region $REGION, stack $STACK"
 }
 
 deploy() { # deploy [Parameter=value ...]: create or update the stack
@@ -151,7 +152,6 @@ down() {
   inbox=$(output InboxBucket)
   artifacts=$(output ArtifactsBucket)
   raw=$(output RawEmailBucket)
-  PREFIX=${inbox%submissions-inbox} # the stack's own, even if S3_BUCKET_PREFIX differs now
   echo "This deletes the stack $STACK in $REGION, including the buckets $inbox,"
   echo "$artifacts and $raw, and every object in them. It cannot be undone."
   read -r -p "Type the bucket prefix ($PREFIX) to confirm: " answer
@@ -170,5 +170,5 @@ down() {
 
 case "${1:-}" in
   up | run | down) cfg && "$1" ;;
-  *) sed -n '2,16p' "$0" && exit 1 ;;
+  *) sed -n '2,17p' "$0" && exit 1 ;;
 esac

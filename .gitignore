@@ -221,3 +221,6 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Local copies of S3 data (docs/aws-runbook.md)
+artifacts-backup/
