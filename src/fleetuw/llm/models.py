@@ -52,6 +52,9 @@ class ModelsConfig(BaseModel):
     max_concurrency: int | None = Field(
         default=None, ge=1, description="LLM calls in flight at once; unset is unlimited"
     )
+    max_request_mb: float | None = Field(
+        default=None, gt=0, description="Page images per request (base64 MB); unset: PNG, no cap"
+    )
 
     @classmethod
     def from_yaml(cls, path: Path) -> Self:

@@ -38,6 +38,10 @@ def test_aws_tiers_run_qwen3_vl_235b_on_bedrock_within_its_output_limit() -> Non
         assert tier.max_tokens <= 8192  # Bedrock's output cap for this model
         assert tier.context_window is None  # Ollama-only
     assert cfg.max_concurrency is None
+    # Bedrock rejects a request over about 4 MB; on-prem sends lossless PNGs, uncapped.
+    assert cfg.max_request_mb is not None
+    assert cfg.max_request_mb < 3.4
+    assert ModelsConfig.from_yaml(ONPREM).max_request_mb is None
 
 
 def test_every_aws_model_is_priced() -> None:

@@ -19,7 +19,7 @@ from fleetuw.contracts.cost import CostEntry, CostSummary
 from fleetuw.documents import acroform
 from fleetuw.documents.extraction import flat_values, unverified_vins
 from fleetuw.documents.fieldmap import FieldMap, ReadResult, read_values
-from fleetuw.documents.identify import PAGE_DPI, PAGE_TOKENS, page_pngs, png_block
+from fleetuw.documents.identify import PAGE_DPI, PAGE_TOKENS, page_images
 from fleetuw.documents.inventory import FieldInventory
 from fleetuw.documents.llm_schema import output_model_for, to_acro_fields
 from fleetuw.documents.package import AcordMaps
@@ -143,10 +143,15 @@ class LlmFormExtractor:
         self._ask = load_prompt(s, "extract.user")
 
     @staticmethod
-    def _inputs(pdf: bytes, variant: PdfVariant) -> tuple[list[dict[str, Any]], list[str]]:
+    def _inputs(
+        pdf: bytes, variant: PdfVariant, max_bytes: int | None
+    ) -> tuple[list[dict[str, Any]], list[str]]:
         """The page images, and the text layer VINs are checked against (blank for a scan)."""
-        pngs = page_pngs(pdf, dpi=PAGE_DPI[variant])
-        return [png_block(png) for png in pngs], sorted_page_text(pdf)
+        try:
+            images = page_images(pdf, dpi=PAGE_DPI[variant], max_bytes=max_bytes)
+        except ValueError as e:  # too many pages for the provider's request limit
+            raise ExtractionFailedError(str(e)) from e
+        return images, sorted_page_text(pdf)
 
     @staticmethod
     def _check_fits(pages: int, window: int | None, max_tokens: int) -> None:
@@ -170,7 +175,9 @@ class LlmFormExtractor:
         )
         pages = await acroform.on_pdf_thread(acroform.page_count, pdf)
         self._check_fits(pages, tier.context_window, tier.max_tokens)  # before rendering a page
-        images, text = await acroform.on_pdf_thread(self._inputs, pdf, variant)
+        cap = self._models.max_request_mb
+        max_bytes = int(cap * 1_000_000) if cap else None
+        images, text = await acroform.on_pdf_thread(self._inputs, pdf, variant, max_bytes)
         # The schema goes in the prompt: constrained decoding (Ollama ``format``) never shows
         # the model its field descriptions. Worth +9 points on a scanned page in the local eval.
         ask = self._ask.format(schema=json.dumps(model.model_json_schema()))

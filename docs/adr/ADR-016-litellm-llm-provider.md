@@ -77,11 +77,14 @@ a person.
   though intake flags it.
 - ⚠️ Every eval document comes from one synthetic generator; real broker scans will do worse.
 - ⚠️ LiteLLM releases often; it is pinned to one minor version.
-- ⚠️ For Bedrock, still to check on a live run: its 3.75 MB per-image limit against 300 dpi
-  scan PNGs, and whether LiteLLM's Bedrock route honours `response_format` for Qwen (AWS's
-  model card lists no Bedrock structured-output support for this model). If it does not, drop
-  `response_format` for `bedrock/` deployments and rely on the schema in the prompt plus
-  pydantic validation.
+- ⚠️ Bedrock's Qwen3-VL rejects a request over about 4 MB ("Request exceeds the maximum
+  allowed size": 3.37 MB passed, 4.48 MB failed, 2026-12-11). A 300 dpi PNG of one scanned page
+  is 3-4 MB, so every scan and multi-page form failed on AWS. `max_request_mb` in
+  `config/models/aws.yaml` (3.2) makes `documents/identify.page_images` send grayscale JPEGs,
+  lowering dpi (never below 150) and quality until the request fits; on-prem sends lossless
+  PNGs, uncapped. With it the AWS eval scored 100% on every variant (2026-12-11).
+- ℹ️ LiteLLM's Bedrock route accepted `response_format` for Qwen in that eval: every answer
+  parsed against its schema.
 - ℹ️ `aws` (`config/models/aws.yaml`): `bedrock/qwen.qwen3-vl-235b-a22b`, in-region only, so
   the adapter sends `aws_region_name` (`AWS_REGION`) and LiteLLM signs with boto3's
   credentials (the ECS task role). `extract_vision.max_tokens` is 8192, the model's output cap
