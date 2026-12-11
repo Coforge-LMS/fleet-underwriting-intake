@@ -116,12 +116,12 @@ def _intake_cli(monkeypatch: pytest.MonkeyPatch, agent: _Agent) -> "InMemoryObje
     import asyncio
     import json
 
-    from fleetuw.agents import intake
+    from fleetuw.config import wiring
 
     monkeypatch.setenv("ADAPTERS_PROFILE", "test")
     monkeypatch.setenv("CONFIG_DIR", str(CONFIG))
     store = cli_object_store(monkeypatch)
-    monkeypatch.setattr(intake, "IntakeAgent", lambda **_k: agent)
+    monkeypatch.setattr(wiring, "intake_agent", lambda _adapters: agent)
     asyncio.run(store.put_bytes("submissions-inbox", "SUB-2026-0002/manifest.json",
                                 json.dumps(_MANIFEST).encode()))  # fmt: skip
     return store

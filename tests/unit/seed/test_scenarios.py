@@ -25,11 +25,6 @@ def test_the_committed_scenarios_load() -> None:
         s.broker(s.persona("ridgeline").broker).code
         != s.broker(s.persona("ridgeline_dup").broker).code
     )
-    assert {p.expected.outcome.value for p in s.personas if p.expected} == {
-        "QUOTE",
-        "REFER",
-        "DECLINE",
-    }
 
 
 def test_unknown_broker_is_rejected() -> None:

@@ -3,7 +3,9 @@
 ACORD documents win over the spreadsheet and the first document wins among ACORDs;
 disagreements are reported as conflicts. Values the domain model rejects (an LLM reading
 "Ohio" where a state code belongs) are dropped one by one and reported, so one bad value
-never costs the whole extract; a vehicle or driver missing its identifier is dropped whole.
+never costs the whole extract. An object missing a required field is dropped whole (a
+mailing address without a state, a licence without a number), and so is a vehicle or
+driver missing its identifier.
 """
 
 import re
@@ -154,19 +156,25 @@ def _drop_row(
 def _repair(
     data: dict[str, Any], err: ValidationError, out: Assembly
 ) -> tuple[str, int] | bool | None:
-    """Drop the first rejected value, or its row when the row's identifier is missing.
+    """Drop the first rejected value, or the object missing a required field: the whole row
+    when it is the row's own identifier (``vehicles[0].vin``), else the nearest parent
+    (``insured.mailing_address``, ``drivers[0].license``).
 
-    Returns ``(group, index)`` for a dropped row, ``True`` for a dropped value, ``None`` when
-    the error cannot be repaired (e.g. no insured name at all).
+    Returns ``(group, index)`` for a dropped row, ``True`` for a dropped value or object,
+    ``None`` when the error cannot be repaired (e.g. no insured name at all).
     """
     first = err.errors(include_url=False)[0]
     loc = list(first["loc"])
-    in_row = len(loc) >= 2 and loc[0] in GROUPS and isinstance(loc[1], int)
     if first["type"] == "missing":
-        if in_row and _delete(data, loc[:2]):
-            what = ".".join(map(str, loc[2:]))
-            out.dropped_rows.append(f"{loc[0]}[{loc[1]}]: row dropped, no {what}")
-            return str(loc[0]), int(loc[1])
+        parent = loc[:-1]
+        if len(parent) == 2 and parent[0] in GROUPS and isinstance(parent[1], int):
+            if not _delete(data, parent):
+                return None
+            out.dropped_rows.append(f"{parent[0]}[{parent[1]}]: row dropped, no {loc[-1]}")
+            return str(parent[0]), int(parent[1])
+        if parent and _delete(data, parent):
+            out.rejected.append(f"{'.'.join(map(str, parent))}: dropped, no {loc[-1]}")
+            return True
         return None
     if _delete(data, loc):
         out.rejected.append(f"{'.'.join(map(str, loc))}: {first['msg']}")

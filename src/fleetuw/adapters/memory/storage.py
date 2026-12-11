@@ -1,7 +1,6 @@
 """In-memory ``ObjectStore``."""
 
 import hashlib
-from collections.abc import Mapping
 
 from fleetuw.contracts.refs import ObjectRef
 from fleetuw.ports.storage import ObjectIntegrityError, ObjectNotFoundError
@@ -18,7 +17,6 @@ class InMemoryObjectStore:
         data: bytes,
         *,
         content_type: str = "application/octet-stream",
-        metadata: Mapping[str, str] | None = None,
     ) -> ObjectRef:
         self._objects[(bucket, key)] = (data, content_type)
         return self._ref(bucket, key, data, content_type)

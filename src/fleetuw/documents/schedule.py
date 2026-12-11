@@ -147,6 +147,9 @@ def read_schedule(data: bytes) -> ReadResult:
             if index < 0:
                 result.errors.append(f"row {n}: driver number {row[0]!r}")
                 continue
+            if index in slots:  # as ACORD rows (fieldmap.read_values): never merge two people
+                result.errors.append(f"row {n}: driver number {row[0]!r} repeats; row skipped")
+                continue
             item = slots.setdefault(index, {})
             for (header_name, path, fmt), value in zip(COLUMNS, row, strict=False):
                 if value is None or value == "":

@@ -1,4 +1,4 @@
-"""Broker packages: which ACORD documents a submission needs, and reading them back.
+"""Broker packages: which ACORD documents a submission needs, and filling them.
 
 ``config/acord/package.yaml`` lists the documents in order. A document with a ``group``
 takes the next rows of that repeating group (drivers, vehicles); with ``repeat`` it spills
@@ -8,7 +8,7 @@ layout and the per-edition maps are data, so a new edition needs no code (ADR-00
 
 import math
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Self
 
@@ -16,18 +16,10 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from fleetuw.documents import acroform
-from fleetuw.documents.fieldmap import (
-    FieldMap,
-    MergeResult,
-    ReadResult,
-    fields_for,
-    merge,
-    read_values,
-)
+from fleetuw.documents.fieldmap import FieldMap, fields_for
 from fleetuw.documents.schedule import PATHS as SCHEDULE_PATHS
-from fleetuw.documents.schedule import read_schedule
 from fleetuw.domain.acord import AcordFormRegistry, FormEdition
-from fleetuw.domain.extract import DocumentRef, ExtractionPath, FieldProvenance, SubmissionExtract
+from fleetuw.domain.extract import SubmissionExtract
 
 
 class _Model(BaseModel):
@@ -176,66 +168,3 @@ def fill_document(
     fmap = maps.map_for(doc.form, doc.edition)
     values = fields_for(fmap, data, items=items, context=context)
     return acroform.fill(blank, values), values
-
-
-# ── read back ──────────────────────────────────────────────────────────────────────────────
-@dataclass
-class PackageFile:
-    filename: str
-    edition: FormEdition | None  # None for the driver schedule
-    data: bytes
-    object_key: str | None = None
-
-
-@dataclass
-class PackageRead:
-    extract: SubmissionExtract | None
-    merged: MergeResult
-    errors: list[str] = field(default_factory=list)
-
-
-def read_acroform_package(files: Sequence[PackageFile], maps: AcordMaps) -> PackageRead:
-    """Read fillable ACORD PDFs (and the xlsx schedule) into one extract with provenance.
-
-    ACORD values win over the spreadsheet; disagreements are reported as conflicts.
-    """
-    reads: list[ReadResult] = []
-    refs: list[tuple[DocumentRef, ExtractionPath, dict[str, int]]] = []
-    ordered = sorted(files, key=lambda f: f.edition is None)
-    for f in ordered:
-        if f.edition is None:
-            reads.append(read_schedule(f.data))
-            refs.append(
-                (
-                    DocumentRef(form="xlsx", object_key=f.object_key or f.filename),
-                    ExtractionPath.XLSX,
-                    {},
-                )
-            )
-            continue
-        fmap = maps.map_for(f.edition.form, f.edition.edition)
-        reads.append(read_values(fmap, acroform.read_fields(f.data)))
-        pages = {a.name: a.page for a in acroform.inventory(f.data)}
-        ref = DocumentRef(
-            form=f.edition.form, edition=f.edition.edition, object_key=f.object_key or f.filename
-        )
-        refs.append((ref, ExtractionPath.ACROFORM, pages))
-    merged = merge(reads)
-    errors = [e for r in reads for e in r.errors] + [f"conflict {c}" for c in merged.conflicts]
-    errors += [f"missing {g} rows {idx}" for g, idx in merged.missing_items.items()]
-    provenance: dict[str, FieldProvenance] = {}
-    for flat, (i, source) in merged.provenance.items():
-        ref, path, pages = refs[i]
-        page = pages.get(source)
-        provenance[flat] = FieldProvenance(
-            document=ref.model_copy(update={"page": page}) if page else ref,
-            path=path,
-            source_field=source,
-            confidence=1.0,
-        )
-    try:
-        extract = SubmissionExtract.model_validate({**merged.data, "provenance": provenance})
-    except ValueError as e:
-        errors.append(f"invalid extract: {e}")
-        extract = None
-    return PackageRead(extract=extract, merged=merged, errors=errors)

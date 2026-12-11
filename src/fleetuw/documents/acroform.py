@@ -136,7 +136,7 @@ class PdfFacts:
 
     widgets: int
     values: dict[str, FieldValue]  # as ``read_fields``
-    text: list[str]  # as ``page_text``: one entry per page
+    text: list[str]  # one entry per page; empty strings mean no text layer (scanned)
 
     @property
     def joined_text(self) -> str:
@@ -178,17 +178,6 @@ def flatten(pdf: bytes) -> bytes:
         return _save(doc)
 
 
-def field_count(pdf: bytes) -> int:
-    with _open(pdf) as doc:
-        return sum(1 for page in doc for _ in page.widgets())
-
-
 def page_count(pdf: bytes) -> int:
     with _open(pdf) as doc:
         return int(doc.page_count)
-
-
-def page_text(pdf: bytes) -> list[str]:
-    """Extractable text per page; empty strings mean no text layer (scanned)."""
-    with _open(pdf) as doc:
-        return [str(page.get_text()) for page in doc]

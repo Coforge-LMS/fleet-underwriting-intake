@@ -26,9 +26,10 @@ def packages(world: World, fake_renderer: AcordRenderer) -> dict[str, Package]:
 def test_inbox_package_uses_the_persona_variant(packages: dict[str, Package]) -> None:
     ridgeline = packages[RIDGELINE]["acord125.pdf"][0]
     coastal = packages[COASTAL]["acord125.pdf"][0]
-    assert acroform.field_count(ridgeline) > 0
-    assert acroform.field_count(coastal) == 0
-    assert not any(t.strip() for t in acroform.page_text(coastal))
+    scan = acroform.facts(coastal)
+    assert acroform.facts(ridgeline).widgets > 0
+    assert scan.widgets == 0
+    assert not any(t.strip() for t in scan.text)
 
 
 def test_manifest_lists_every_package_file_with_its_sha(packages: dict[str, Package]) -> None:
@@ -56,7 +57,7 @@ def test_cover_email(packages: dict[str, Package]) -> None:
 def test_loss_runs_are_readable_pdfs(packages: dict[str, Package]) -> None:
     runs = [data for name, (data, _) in packages[RIDGELINE].items() if "loss_run_" in name]
     assert runs
-    text = acroform.page_text(runs[0])[0]
+    text = acroform.facts(runs[0]).text[0]
     assert "LOSS RUN" in text
     assert "Ridgeline Freight LLC" in text
     assert "Synthetic" in text

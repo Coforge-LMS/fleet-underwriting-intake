@@ -25,13 +25,13 @@ import contextlib
 import logging
 from enum import StrEnum
 from typing import Protocol
-from urllib.parse import unquote_plus
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import ValidationError
 
 from fleetuw.agents.intake import IntakeFailedError, artifacts_base, intake_input
-from fleetuw.config.infra import ARTIFACTS_BUCKET, INBOX_BUCKET, INBOX_TRIGGER_SUFFIX
+from fleetuw.config.infra import ARTIFACTS_BUCKET, INBOX_BUCKET
 from fleetuw.contracts.activities import IntakeInput, IntakeResult
+from fleetuw.contracts.s3_event import S3Event, manifest_keys
 from fleetuw.observability.tracing import span
 from fleetuw.ports.queue import MessageQueue, QueueMessage
 from fleetuw.ports.storage import ObjectNotFoundError, ObjectStore
@@ -51,39 +51,6 @@ class Outcome(StrEnum):
 _DELETE = frozenset(Outcome) - {Outcome.RETRY}
 # Worst first: the outcome a message with several manifests reports.
 _RANK = [Outcome.RETRY, Outcome.FAILED, Outcome.REJECTED, Outcome.DONE, Outcome.DUPLICATE]
-
-
-class _S3Bucket(BaseModel):
-    name: str
-
-
-class _S3Object(BaseModel):
-    key: str  # URL-encoded: a space arrives as "+"
-
-
-class _S3(BaseModel):
-    bucket: _S3Bucket
-    object: _S3Object
-
-
-class _Record(BaseModel):
-    s3: _S3
-
-
-class S3Event(BaseModel):
-    """The subset of an S3 bucket notification the worker needs. Extra fields are ignored.
-
-    S3 sends one ``s3:TestEvent`` (no ``Records``) when a notification is saved.
-    """
-
-    Event: str | None = None
-    Records: list[_Record] = Field(default_factory=list)
-
-
-def manifest_keys(event: S3Event, bucket: str) -> list[str]:
-    """Decoded keys in ``bucket`` (the real, prefixed name) that end in ``manifest.json``."""
-    keys = (unquote_plus(r.s3.object.key) for r in event.Records if r.s3.bucket.name == bucket)
-    return [k for k in keys if k.endswith(INBOX_TRIGGER_SUFFIX)]
 
 
 class Agent(Protocol):

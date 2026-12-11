@@ -204,7 +204,7 @@ prefix (without it S3 answers a HEAD on a missing report with 403, and the dupli
 | `fetch-acord`: sha256 mismatch | The upstream file changed. Do not use it: confirm the new edition, update `config/acord/sources.yaml` and run `fleetuw acord inventory --check` |
 | `inbox drop`: "blank missing or corrupt" | Run `make fetch-acord` (blanks come only from `.cache/acord`) |
 | `BudgetExceededError` during the eval | `MAX_EVAL_USD` reached. Raise the cap or run fewer `--case`s |
-| `intake … failed` with `LlmUnavailableError: LLM connection failed` in the API log | Ollama is not running or not reachable: `ollama serve`, check `curl localhost:11434/api/tags`, then clear `submissions-inbox/{SID}/` and drop again |
+| `intake … failed` with `LlmUnavailableError: LLM connection failed` in the API log | Ollama is not running or not reachable: `ollama serve`, check `curl localhost:11434/api/tags`, then `docker compose restart api` (startup reruns every run that has no report) |
 | `LlmRequestError: LLM returned 404` in the API log | The model is not pulled: `ollama pull qwen3-vl:8b-instruct` |
 | Extraction `stop_reason=max_tokens` warnings, documents flagged `DQ_LOW_CONFIDENCE` | The answer ran past the tier's `max_tokens`: raise it (and `context_window`) in `config/models/onprem.yaml` |
 | `LlmUnavailableError: LLM connection failed … timed out` | A call ran longer than `LLM_TIMEOUT_S` once started: raise it, or check `ollama ps` for a model running on the CPU |

@@ -1,4 +1,4 @@
-"""Generate the synthetic world: insureds, fleets, drivers, MVRs, CSA profiles, loss runs.
+"""Generate the synthetic world: insureds, fleets, drivers, loss runs.
 
 Everything is derived from the scenario seed through named sub-streams (``sub_rng``), so
 each persona's data is stable even when other personas change. Faker is seeded per
@@ -18,21 +18,17 @@ import yaml
 from faker import Faker
 from pydantic import BaseModel, ConfigDict, Field
 
-from fleetuw.domain.carrier import BasicCategory, BasicScore, CarrierSafety
 from fleetuw.domain.common import cents
-from fleetuw.domain.driver import CdlClass, Driver, Endorsement, License, LicenseStatus
+from fleetuw.domain.driver import CdlClass, Driver, Endorsement, License
 from fleetuw.domain.extract import PolicyInfo, SubmissionExtract
 from fleetuw.domain.loss import LossPeriod
 from fleetuw.domain.operations import Operations, RadiusBand
 from fleetuw.domain.parties import Address, Insured, Producer
 from fleetuw.domain.vehicle import BodyType, Vehicle
 from fleetuw.domain.vin import CHECK_DIGIT_INDEX, compute_check_digit, with_check_digit
-from fleetuw.domain.violations import MvrEvent, MvrEventType
 from fleetuw.seed.scenarios import (
     BrokerSpec,
-    CsaSpec,
     LossSpec,
-    MvrBehaviour,
     PersonaSpec,
     ScenarioSet,
     sub_rng,
@@ -151,24 +147,12 @@ class _Record(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
 
-class DriverHistory(_Record):
-    driver_id: str
-    status: LicenseStatus = LicenseStatus.VALID
-    expires_on: date
-    events: list[MvrEvent] = Field(default_factory=list)
-
-
 class GeneratedSubmission(_Record):
     persona: PersonaSpec
     received_at: datetime
     extract: SubmissionExtract
     context: dict[str, Any] = Field(description="Fill-only ACORD values (completion date…)")
-    carrier_safety: CarrierSafety
-    csa_inspections: int
-    csa_measures: dict[BasicCategory, float]
     loss_periods: list[LossPeriod]
-    driver_histories: list[DriverHistory]
-    mvr_behaviour: MvrBehaviour
     business_start: date
 
     @property
@@ -178,9 +162,6 @@ class GeneratedSubmission(_Record):
     @property
     def is_duplicate(self) -> bool:
         return self.persona.duplicate_of is not None
-
-    def history(self, driver_id: str) -> DriverHistory:
-        return next(h for h in self.driver_histories if h.driver_id == driver_id)
 
 
 @dataclass
@@ -267,9 +248,7 @@ class Generator:
                     commodities=list(rng.choice(_BAND_COMMODITIES[band])),
                     operating_states=[state, *neighbours],
                     received_days_ago=rng.randint(1, 20),
-                    csa=CsaSpec(percentiles={c: _bg_percentile(rng, c) for c in BasicCategory}),
                     loss=LossSpec(years=rng.randint(3, 5), loss_ratio=lr),
-                    violation_rate=bg.violation_rate,
                     golden=False,
                 )
             )
@@ -289,8 +268,6 @@ class Generator:
                 "received_days_ago": p.received_days_ago,
                 "duplicate_of": p.duplicate_of,
                 "golden": False,
-                "expected": p.expected,
-                "vendor_outage": p.vendor_outage,
             }
         )
         return original.model_copy(
@@ -334,7 +311,6 @@ class Generator:
         )
         vehicles = self._vehicles(rng, p, band, postal)
         drivers = self._drivers(rng, fake, p, vehicles)
-        histories = self._histories(rng, p, drivers)
         effective = self.s.effective_date
         extract = SubmissionExtract(
             policy=PolicyInfo(
@@ -350,7 +326,6 @@ class Generator:
             else len(vehicles),
             declared_driver_count=len(drivers),
         )
-        safety, inspections, measures = self._carrier(rng, p, insured)
         business_start = self.s.as_of - timedelta(
             days=rng.randint(4, 30) * 365 + rng.randint(0, 364)
         )
@@ -367,12 +342,7 @@ class Generator:
             received_at=received,
             extract=extract,
             context=context,
-            carrier_safety=safety,
-            csa_inspections=inspections,
-            csa_measures=measures,
             loss_periods=self._losses(rng, p, p.loss),
-            driver_histories=histories,
-            mvr_behaviour=p.mvr,
             business_start=business_start,
         )
 
@@ -485,70 +455,6 @@ class Generator:
                 self.u.licenses.add((state, number))
                 return number
 
-    def _histories(self, rng: Random, p: PersonaSpec, drivers: list[Driver]) -> list[DriverHistory]:
-        overrides = {o.index: o for o in p.driver_overrides}
-        as_of = self.s.as_of
-        out: list[DriverHistory] = []
-        for i, d in enumerate(drivers):
-            lic = licence(d)
-            events: list[MvrEvent] = []
-            o = overrides.get(i)
-            if o is not None:
-                for v in o.violations:
-                    when = _months_before(as_of, v.months_ago)
-                    events.append(_violation(v.acd, when, lic.state, as_of))
-            elif rng.random() < p.violation_rate:
-                when = as_of - timedelta(days=rng.randint(30, 1000))
-                events.append(_violation("S92", when, lic.state, as_of))
-                if rng.random() < 0.2:
-                    when = as_of - timedelta(days=rng.randint(30, 1000))
-                    events.append(_violation("B76", when, lic.state, as_of))
-            out.append(
-                DriverHistory(
-                    driver_id=d.driver_id,
-                    status=o.license_status if o and o.license_status else LicenseStatus.VALID,
-                    expires_on=as_of + timedelta(days=rng.randint(200, 1400)),
-                    events=sorted(events, key=lambda e: e.event_date),
-                )
-            )
-        return out
-
-    def _carrier(
-        self, rng: Random, p: PersonaSpec, insured: Insured
-    ) -> tuple[CarrierSafety, int, dict[BasicCategory, float]]:
-        spec = p.csa
-        basics: list[BasicScore] = []
-        measures: dict[BasicCategory, float] = {}
-        for cat in BasicCategory:
-            if cat in spec.percentiles:
-                pct = spec.percentiles[cat]
-            elif cat in (
-                BasicCategory.HAZMAT_COMPLIANCE,
-                BasicCategory.CONTROLLED_SUBSTANCES_ALCOHOL,
-            ):
-                pct = None
-            else:
-                pct = float(rng.randint(5, 40))
-            basics.append(BasicScore.with_default_threshold(cat, pct, spec.profile))
-            measures[cat] = 0.0 if pct is None else round(pct / 25, 2)
-        pus = p.power_units or 0
-        safety = CarrierSafety(
-            dot_number=insured.usdot_number or "",
-            mc_number=insured.mc_number,
-            legal_name=insured.legal_name,
-            authority_status=spec.authority_status,
-            safety_rating=spec.safety_rating,
-            profile=spec.profile,
-            basics=basics,
-            vehicle_oos_rate=round(rng.uniform(0.08, 0.24), 3),
-            driver_oos_rate=round(rng.uniform(0.02, 0.07), 3),
-            crashes_24m=rng.randint(0, max(1, pus // 8)),
-            power_units=pus,
-            drivers=p.drivers,
-            as_of=self.s.as_of,
-        )
-        return safety, max(3, pus * 2 + rng.randint(0, pus)), measures
-
     def _losses(self, rng: Random, p: PersonaSpec, spec: LossSpec) -> list[LossPeriod]:
         as_of, eff = self.s.as_of, self.s.effective_date
         carriers = rng.sample(PRIOR_CARRIERS, 2)
@@ -599,11 +505,6 @@ def need[T](value: T | None, what: str) -> T:
     return value
 
 
-def licence(d: Driver) -> License:
-    """A generated driver's licence (every seeded driver has one)."""
-    return need(d.license, f"licence of driver {d.driver_id}")
-
-
 def _faker(seed: int, *parts: object) -> Faker:
     fake = Faker("en_US")
     fake.seed_instance(sub_seed(seed, "faker", *parts))
@@ -612,12 +513,6 @@ def _faker(seed: int, *parts: object) -> Faker:
 
 def _producer(b: BrokerSpec) -> Producer:
     return Producer(name=b.name, code=b.code, contact_name=b.contact, email=b.email, phone=b.phone)
-
-
-def _bg_percentile(rng: Random, cat: BasicCategory) -> float | None:
-    if cat in (BasicCategory.HAZMAT_COMPLIANCE, BasicCategory.CONTROLLED_SUBSTANCES_ALCOHOL):
-        return None
-    return None if rng.random() < 0.15 else float(rng.randint(5, 62))
 
 
 def _pool(
@@ -662,27 +557,11 @@ def _ops_description(p: PersonaSpec, band: RadiusBand) -> str:
     )
 
 
-def _violation(acd: str, when: date, state: str, as_of: date) -> MvrEvent:
-    return MvrEvent(
-        type=MvrEventType.VIOLATION,
-        event_date=when,
-        acd_code=acd,
-        conviction_date=min(when + timedelta(days=35), as_of),
-        state=state,
-        is_commercial=True,
-    )
-
-
 def _add_years(d: date, years: int) -> date:
     try:
         return d.replace(year=d.year + years)
     except ValueError:
         return d.replace(year=d.year + years, day=28)
-
-
-def _months_before(d: date, months: int) -> date:
-    y, m = divmod(d.year * 12 + d.month - 1 - months, 12)
-    return date(y, m + 1, min(d.day, 28))
 
 
 def generate_world(scenarios: ScenarioSet, patterns: list[VinPattern]) -> World:

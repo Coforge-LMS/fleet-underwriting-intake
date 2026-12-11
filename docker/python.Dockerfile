@@ -23,7 +23,7 @@ COPY src ./src
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev --no-editable
 
-# ── runtime: slim, non-root, PDF tooling ────────────────────────────────────────────────────
+# ── runtime: slim, non-root ─────────────────────────────────────────────────────────────────
 FROM ${PYTHON_IMAGE} AS runtime
 ARG VERSION=0.0.0
 ARG REVISION=unknown
@@ -32,11 +32,8 @@ LABEL org.opencontainers.image.title="fleetuw" \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.revision="${REVISION}" \
       org.opencontainers.image.licenses="Proprietary"
-# poppler-utils: pdftotext/pdftoppm for the ACORD work.
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends poppler-utils \
-    && rm -rf /var/lib/apt/lists/* \
-    && groupadd --system --gid 10001 app \
+# PDF work is PyMuPDF (a wheel, ADR-007): no system packages needed.
+RUN groupadd --system --gid 10001 app \
     && useradd --system --uid 10001 --gid app --home-dir /app --no-create-home app
 COPY --from=builder /opt/venv /opt/venv
 ENV PATH=/opt/venv/bin:$PATH \

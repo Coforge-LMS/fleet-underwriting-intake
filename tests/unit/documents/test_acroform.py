@@ -60,15 +60,16 @@ def test_fill_is_byte_deterministic(blank: bytes, filled: bytes) -> None:
 
 
 def test_flattened_has_no_fields_but_keeps_text(filled: bytes) -> None:
-    flat = variants.flatten(filled)
-    assert acroform.field_count(flat) == 0
-    assert "Ridgeline Freight LLC" in acroform.page_text(flat)[0]
+    flat = acroform.facts(variants.flatten(filled))
+    assert flat.widgets == 0
+    assert "Ridgeline Freight LLC" in flat.text[0]
 
 
 def test_scanned_has_no_text_layer_and_no_fields(filled: bytes) -> None:
     scan = variants.scan(filled, seed=7)
-    assert acroform.field_count(scan) == 0
-    assert all(not t.strip() for t in acroform.page_text(scan))
+    facts = acroform.facts(scan)
+    assert facts.widgets == 0
+    assert all(not t.strip() for t in facts.text)
     assert acroform.page_count(scan) == acroform.page_count(filled)
 
 
@@ -78,12 +79,9 @@ def test_scan_is_seeded(filled: bytes) -> None:
 
 
 @pytest.mark.parametrize("variant", ["fillable", "flattened"])
-def test_facts_are_the_separate_reads_in_one_parse(filled: bytes, variant: str) -> None:
+def test_facts_read_the_same_values_as_read_fields(filled: bytes, variant: str) -> None:
     pdf = filled if variant == "fillable" else variants.flatten(filled)
-    got = acroform.facts(pdf)
-    assert got.widgets == acroform.field_count(pdf)
-    assert got.values == acroform.read_fields(pdf)
-    assert got.text == acroform.page_text(pdf)
+    assert acroform.facts(pdf).values == acroform.read_fields(pdf)
 
 
 async def test_pdf_work_runs_on_one_thread_off_the_event_loop(filled: bytes) -> None:
