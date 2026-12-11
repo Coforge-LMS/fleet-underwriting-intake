@@ -135,6 +135,8 @@ edit, `docker compose restart api`, then rerun the eval.
 (`config/models/aws.yaml`). Intake is started by the inbox bucket, not a webhook: each
 `manifest.json` PUT sends an S3 event to an SQS queue, and `fleetuw intake worker` (a Fargate
 task in a private subnet) runs intake for it ([ADR-017](adr/ADR-017-s3-sqs-intake-trigger.md)).
+To create, run and delete the whole pipeline, see the [AWS runbook](aws-runbook.md)
+(a CloudFormation stack, `infra/aws/fleetuw.yaml`).
 
 | Variable | Example | Notes |
 |---|---|---|
@@ -189,8 +191,8 @@ its message id, fix the cause, then redrive it from the SQS console.
 
 The task role needs `s3:GetObject` and `s3:ListBucket` on the inbox (without ListBucket a
 missing manifest reads as 403, not 404), `s3:PutObject` and `s3:GetObject` on
-`artifacts/extraction/*`, `s3:ListBucket` on the artifacts bucket for `extraction/*` (without
-it S3 answers a HEAD on a missing report with 403, and the duplicate check fails),
+`artifacts/extraction/*`, `s3:ListBucket` on the whole artifacts bucket, not limited to a
+prefix (without it S3 answers a HEAD on a missing report with 403, and the duplicate check fails),
 `bedrock:InvokeModel` on the Qwen model, and `sqs:ReceiveMessage`, `sqs:DeleteMessage`,
 `sqs:ChangeMessageVisibility` on the queue.
 

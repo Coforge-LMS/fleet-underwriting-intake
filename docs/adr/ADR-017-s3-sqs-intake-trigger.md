@@ -23,7 +23,7 @@ inbound route, as a Fargate task. Something has to hand it each new package.
    the visibility timeout, and the queue dead-letters it after 3 receives.
 5. **At-least-once is handled by the run id.** The run id is the manifest's sha256 prefix, so
    a redelivery targets the same keys. The worker skips a run whose report exists, which saves
-   Bedrock tokens; this needs `s3:ListBucket` on the artifacts prefix, since without it S3
+   Bedrock tokens; this needs `s3:ListBucket` on the artifacts bucket (not limited to a prefix), since without it S3
    answers a HEAD on a missing key with 403.
 6. **A heartbeat** extends the message's visibility while intake runs: by `extend_s`
    (900 s), every `extend_s / 2` by default, so it renews well before the message reappears.

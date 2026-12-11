@@ -1,0 +1,476 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  fleetuw intake on AWS (docs/aws-runbook.md, ADR-017). testmail.app -> collector Lambda (every
+  minute) -> S3 inbox -> SQS -> Fargate worker in a private subnet -> Bedrock Qwen3-VL -> S3
+  artifacts. Deploy with infra/aws/fleetuw-aws.sh up.
+
+Parameters:
+  BucketPrefix:
+    Type: String
+    Description: Bucket names are <prefix>submissions-inbox and <prefix>artifacts (S3_BUCKET_PREFIX).
+    AllowedPattern: "[a-z0-9][a-z0-9.-]*-"
+  AvailabilityZone:
+    Type: AWS::EC2::AvailabilityZone::Name
+    Description: The worker's zone. It must offer the Bedrock endpoint; the script picks one.
+  ImageTag:
+    Type: String
+    Description: The worker image's tag in the fleetuw repository (the git commit).
+  TestmailNamespace:
+    Type: String
+    Description: The testmail.app namespace the collector reads (TESTMAIL_NAMESPACE).
+    MinLength: 1
+  AllowedSenders:
+    Type: String
+    Description: >-
+      Comma-separated addresses (ana@broker.com) or domains (broker.com) whose emails become
+      submissions (TESTMAIL_ALLOWED_SENDERS). Never a shared domain like gmail.com.
+    MinLength: 1
+  CollectorSchedule:
+    Type: String
+    Description: Whether the collector runs every minute (COLLECTOR_SCHEDULE).
+    AllowedValues: [ENABLED, DISABLED]
+    Default: DISABLED
+
+Mappings:
+  Model:
+    Qwen:
+      Id: qwen.qwen3-vl-235b-a22b # config/models/aws.yaml; the task role may invoke only this
+
+Resources:
+  # ── Queues: the inbox bucket notifies fleetuw-intake on every manifest.json ───────────────
+  DeadLetterQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: fleetuw-intake-dlq
+      MessageRetentionPeriod: 1209600 # 14 days
+
+  IntakeQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: fleetuw-intake
+      VisibilityTimeout: 900 # the worker's first heartbeat comes at 450 s
+      ReceiveMessageWaitTimeSeconds: 20
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt DeadLetterQueue.Arn
+        maxReceiveCount: 3
+
+  IntakeQueuePolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues: [!Ref IntakeQueue]
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: InboxNotifications
+            Effect: Allow
+            Principal: { Service: s3.amazonaws.com }
+            Action: sqs:SendMessage
+            Resource: !GetAtt IntakeQueue.Arn
+            Condition:
+              ArnEquals: { aws:SourceArn: !Sub "arn:aws:s3:::${BucketPrefix}submissions-inbox" }
+              StringEquals: { aws:SourceAccount: !Ref AWS::AccountId }
+
+  # ── Buckets ───────────────────────────────────────────────────────────────────────────────
+  InboxBucket:
+    Type: AWS::S3::Bucket
+    DependsOn: IntakeQueuePolicy # S3 checks it may send to the queue when the notification is set
+    Properties:
+      BucketName: !Sub "${BucketPrefix}submissions-inbox"
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        IgnorePublicAcls: true
+        BlockPublicPolicy: true
+        RestrictPublicBuckets: true
+      NotificationConfiguration:
+        QueueConfigurations:
+          - Event: s3:ObjectCreated:*
+            Queue: !GetAtt IntakeQueue.Arn
+            Filter:
+              S3Key:
+                Rules:
+                  - Name: suffix
+                    Value: manifest.json
+
+  ArtifactsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub "${BucketPrefix}artifacts"
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        IgnorePublicAcls: true
+        BlockPublicPolicy: true
+        RestrictPublicBuckets: true
+
+  # ── Email front door: testmail.app -> collector Lambda -> inbox packages ──────────────────
+  # The Lambda runs outside the VPC: it needs the internet to reach testmail.app.
+  RawEmailBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub "${BucketPrefix}raw-email"
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        IgnorePublicAcls: true
+        BlockPublicPolicy: true
+        RestrictPublicBuckets: true
+      LifecycleConfiguration: # a record only: an email saved here is already a package
+        Rules:
+          - Id: delete-after-30-days
+            Status: Enabled
+            ExpirationInDays: 30
+
+  # The API key is a SecureString, which CloudFormation cannot create: it is stored once by hand
+  # at /fleetuw/testmail/apikey (docs/aws-runbook.md). These two are plain settings.
+  TestmailNamespaceParameter:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: /fleetuw/testmail/namespace
+      Type: String
+      Value: !Ref TestmailNamespace
+
+  AllowedSendersParameter:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: /fleetuw/testmail/allowed-senders
+      Type: String
+      Value: !Ref AllowedSenders
+
+  CollectorRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: { aws:SourceAccount: !Ref AWS::AccountId }
+      Policies:
+        - PolicyName: fleetuw-testmail-collector
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: ReadTestmailSettings
+                Effect: Allow
+                Action: ssm:GetParameter
+                Resource: !Sub "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/fleetuw/testmail/*"
+              - Sid: SaveEmails # GetObject also answers the "already saved?" HEAD
+                Effect: Allow
+                Action: [s3:PutObject, s3:GetObject]
+                Resource: !Sub "${RawEmailBucket.Arn}/*"
+              - Sid: WritePackages
+                Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub "${InboxBucket.Arn}/*"
+              # Raw bucket: a missing email reads as 404, not 403. Inbox: list existing
+              # submission ids to pick the next one.
+              - Sid: ListBuckets
+                Effect: Allow
+                Action: s3:ListBucket
+                Resource: [!GetAtt RawEmailBucket.Arn, !GetAtt InboxBucket.Arn]
+              - Sid: WriteLogs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt CollectorLogGroup.Arn
+
+  CollectorLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/lambda/fleetuw-testmail-collector
+      RetentionInDays: 14
+
+  Collector:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: fleetuw-testmail-collector
+      Description: testmail.app emails -> inbox packages (infra/testmail-collector)
+      Runtime: python3.12
+      Architectures: [arm64]
+      Handler: index.lambda_handler # `up` uploads lambda_function.py as index.py
+      MemorySize: 256
+      Timeout: 60
+      ReservedConcurrentExecutions: 1 # submission ids are picked by listing the inbox
+      Role: !GetAtt CollectorRole.Arn
+      LoggingConfig: { LogGroup: !Ref CollectorLogGroup }
+      Environment:
+        Variables:
+          BUCKET: !Ref RawEmailBucket
+          INBOX_BUCKET: !Ref InboxBucket
+          PARAM_PREFIX: /fleetuw/testmail/
+      # A placeholder: the real code is over CloudFormation's 4 KB inline limit, so `up`
+      # uploads it after each deploy, as it pushes the worker image.
+      Code:
+        ZipFile: |
+          def lambda_handler(event, context):
+              raise RuntimeError("collector code not uploaded: run infra/aws/fleetuw-aws.sh up")
+
+  SchedulerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: scheduler.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: { aws:SourceAccount: !Ref AWS::AccountId }
+      Policies:
+        - PolicyName: invoke-testmail-collector
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !GetAtt Collector.Arn
+
+  CollectorEveryMinute:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Name: fleetuw-testmail-every-minute
+      ScheduleExpression: rate(1 minute)
+      FlexibleTimeWindow: { Mode: "OFF" }
+      State: !Ref CollectorSchedule
+      Target:
+        Arn: !GetAtt Collector.Arn
+        RoleArn: !GetAtt SchedulerRole.Arn
+        RetryPolicy: { MaximumRetryAttempts: 0 } # the next minute's run is the retry
+
+  # ── IAM: ECS starts the task with one role, the worker's code runs with the other ─────────
+  ExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ecs-tasks.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: { aws:SourceAccount: !Ref AWS::AccountId }
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy
+
+  TaskRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ecs-tasks.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: { aws:SourceAccount: !Ref AWS::AccountId }
+      Policies:
+        - PolicyName: fleetuw-intake
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: ReadInbox
+                Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub "${InboxBucket.Arn}/*"
+              - Sid: ReadWriteExtraction
+                Effect: Allow
+                Action: [s3:GetObject, s3:PutObject]
+                Resource: !Sub "${ArtifactsBucket.Arn}/extraction/*"
+              # Without ListBucket, S3 answers a HEAD on a missing key with 403, not 404: a
+              # missing manifest or report would read as an error. Not limited to a prefix,
+              # since a HEAD carries no prefix for the condition to match.
+              - Sid: MissingIsNotFound
+                Effect: Allow
+                Action: s3:ListBucket
+                Resource: [!GetAtt InboxBucket.Arn, !GetAtt ArtifactsBucket.Arn]
+              - Sid: Qwen
+                Effect: Allow
+                Action: bedrock:InvokeModel
+                Resource: !Sub
+                  - "arn:aws:bedrock:${AWS::Region}::foundation-model/${ModelId}"
+                  - ModelId: !FindInMap [Model, Qwen, Id]
+              - Sid: InboxQueue
+                Effect: Allow
+                Action: [sqs:ReceiveMessage, sqs:DeleteMessage, sqs:ChangeMessageVisibility]
+                Resource: !GetAtt IntakeQueue.Arn
+
+  # ── Network: one private subnet (no internet route) and endpoints for the AWS services ────
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.42.0.0/16
+      EnableDnsSupport: true # both needed for the interface endpoints' private DNS
+      EnableDnsHostnames: true
+      Tags: [{ Key: Name, Value: fleetuw }]
+
+  Subnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.42.1.0/24
+      AvailabilityZone: !Ref AvailabilityZone
+      Tags: [{ Key: Name, Value: fleetuw }]
+
+  RouteTable: # only the local route: the subnet is private
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+      Tags: [{ Key: Name, Value: fleetuw }]
+
+  SubnetRouteTable:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref Subnet
+      RouteTableId: !Ref RouteTable
+
+  EndpointSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: HTTPS from the fleetuw VPC to AWS service endpoints
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - { IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 10.42.0.0/16 }
+      Tags: [{ Key: Name, Value: fleetuw-endpoints }]
+
+  TaskSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: fleetuw intake worker, no inbound
+      VpcId: !Ref Vpc
+      Tags: [{ Key: Name, Value: fleetuw-task }]
+
+  S3Endpoint: # free; also carries the image layers ECR keeps in S3
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref Vpc
+      VpcEndpointType: Gateway
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.s3"
+      RouteTableIds: [!Ref RouteTable]
+
+  SqsEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref Vpc
+      VpcEndpointType: Interface
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.sqs"
+      SubnetIds: [!Ref Subnet]
+      SecurityGroupIds: [!Ref EndpointSecurityGroup]
+      PrivateDnsEnabled: true
+
+  BedrockEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref Vpc
+      VpcEndpointType: Interface
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.bedrock-runtime"
+      SubnetIds: [!Ref Subnet]
+      SecurityGroupIds: [!Ref EndpointSecurityGroup]
+      PrivateDnsEnabled: true
+
+  EcrApiEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref Vpc
+      VpcEndpointType: Interface
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.ecr.api"
+      SubnetIds: [!Ref Subnet]
+      SecurityGroupIds: [!Ref EndpointSecurityGroup]
+      PrivateDnsEnabled: true
+
+  EcrImagesEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref Vpc
+      VpcEndpointType: Interface
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.ecr.dkr"
+      SubnetIds: [!Ref Subnet]
+      SecurityGroupIds: [!Ref EndpointSecurityGroup]
+      PrivateDnsEnabled: true
+
+  LogsEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref Vpc
+      VpcEndpointType: Interface
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.logs"
+      SubnetIds: [!Ref Subnet]
+      SecurityGroupIds: [!Ref EndpointSecurityGroup]
+      PrivateDnsEnabled: true
+
+  # ── Image, logs, cluster, task definition ─────────────────────────────────────────────────
+  Repository:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: fleetuw
+      ImageScanningConfiguration: { ScanOnPush: true }
+      EmptyOnDelete: true
+
+  LogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /ecs/fleetuw-intake
+      RetentionInDays: 14
+
+  Cluster:
+    Type: AWS::ECS::Cluster
+    Properties:
+      ClusterName: fleetuw
+
+  TaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: fleetuw-intake
+      NetworkMode: awsvpc
+      RequiresCompatibilities: [FARGATE]
+      Cpu: "1024"
+      Memory: "3072"
+      RuntimePlatform: { CpuArchitecture: ARM64, OperatingSystemFamily: LINUX }
+      ExecutionRoleArn: !GetAtt ExecutionRole.Arn
+      TaskRoleArn: !GetAtt TaskRole.Arn
+      ContainerDefinitions:
+        - Name: worker
+          Image: !Sub "${Repository.RepositoryUri}:${ImageTag}"
+          Essential: true
+          Command: [fleetuw, intake, worker, --drain]
+          StopTimeout: 120 # Fargate's maximum: time to finish the current message
+          Environment:
+            - { Name: FLEETUW_ENV, Value: aws }
+            - { Name: AWS_REGION, Value: !Ref AWS::Region }
+            - { Name: S3_BUCKET_PREFIX, Value: !Ref BucketPrefix }
+            - { Name: INTAKE_QUEUE_URL, Value: !Ref IntakeQueue }
+            - { Name: LOG_LEVEL, Value: INFO }
+            # No internet route: LiteLLM uses its bundled model list instead of fetching it.
+            - { Name: LITELLM_LOCAL_MODEL_COST_MAP, Value: "True" }
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref LogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: worker
+
+Outputs:
+  QueueUrl:
+    Value: !Ref IntakeQueue
+  DeadLetterQueueUrl:
+    Value: !Ref DeadLetterQueue
+  RepositoryUri:
+    Value: !GetAtt Repository.RepositoryUri
+  Cluster:
+    Value: !Ref Cluster
+  TaskDefinition:
+    Value: !Ref TaskDefinition
+  Subnet:
+    Value: !Ref Subnet
+  TaskSecurityGroup:
+    Value: !Ref TaskSecurityGroup
+  InboxBucket:
+    Value: !Ref InboxBucket
+  ArtifactsBucket:
+    Value: !Ref ArtifactsBucket
+  LogGroup:
+    Value: !Ref LogGroup
+  RawEmailBucket:
+    Value: !Ref RawEmailBucket
+  Collector:
+    Value: !Ref Collector
+  CollectorLogGroup:
+    Value: !Ref CollectorLogGroup
