@@ -33,9 +33,9 @@ def otel() -> TestTelemetry:
 
 
 async def test_an_llm_call_is_a_genai_span_with_tokens_and_cost(otel: TestTelemetry) -> None:
-    llm = TracedLLM(ScriptedLLM(lambda _r, _o: None, usd="0.25"))
+    llm = TracedLLM(ScriptedLLM(lambda _r, _o: Answer(ok=True), usd="0.25"))
     with otel.record():
-        await llm.complete(_request())
+        await llm.parse(_request(), Answer)
     (s,) = [s for s in otel.spans() if s.name == "chat unit-sonnet"]
     a = s.attributes or {}
     assert a["gen_ai.operation.name"] == "chat"
@@ -64,12 +64,12 @@ async def test_an_llm_failure_marks_the_span_and_propagates(otel: TestTelemetry)
     class Down:
         provider = "down"
 
-        async def complete(self, request: LlmRequest) -> Any:
+        async def parse(self, request: LlmRequest, output: Any) -> Any:
             raise ConnectionError("529")
 
-    llm = TracedLLM(Down())  # type: ignore[arg-type]
+    llm = TracedLLM(Down())
     with otel.record(), pytest.raises(ConnectionError):
-        await llm.complete(_request())
+        await llm.parse(_request(), Answer)
     (s,) = [s for s in otel.spans() if s.name.startswith("chat ")]
     assert s.status.status_code is StatusCode.ERROR
     assert (s.attributes or {})["gen_ai.provider.name"] == "down"

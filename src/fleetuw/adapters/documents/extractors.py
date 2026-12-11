@@ -168,8 +168,9 @@ class LlmFormExtractor:
             e.path and e.path.endswith(PII_TARGETS)
             for e in [*fmap.entries, *(e for g in fmap.groups for e in g.entries)]
         )
+        pages = await acroform.on_pdf_thread(acroform.page_count, pdf)
+        self._check_fits(pages, tier.context_window, tier.max_tokens)  # before rendering a page
         images, text = await acroform.on_pdf_thread(self._inputs, pdf, variant)
-        self._check_fits(len(images), tier.context_window, tier.max_tokens)
         # The schema goes in the prompt: constrained decoding (Ollama ``format``) never shows
         # the model its field descriptions. Worth +9 points on a scanned page in the local eval.
         ask = self._ask.format(schema=json.dumps(model.model_json_schema()))

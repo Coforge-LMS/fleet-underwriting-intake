@@ -227,6 +227,10 @@ class IntakeAgent:
             )
         pdfs = [f for f in manifest.files if f.kind is FileKind.PDF]
         sheets = [f for f in manifest.files if f.kind is FileKind.SPREADSHEET]
+        sheet: tuple[ObjectRef, bytes] | None = None
+        if sheets:  # read first: a changed file fails the whole run, before any LLM spend
+            ref = self._ref(inp.manifest_ref, sheets[0])
+            sheet = (ref, await self._store.get_bytes(ref))
         try:  # unlike gather, a failure cancels the documents still running
             async with asyncio.TaskGroup() as tg:
                 tasks = [
@@ -244,9 +248,8 @@ class IntakeAgent:
         ]
         schedule = schedule_key = None
         schedule_errors: list[str] = []
-        if sheets:
-            ref = self._ref(inp.manifest_ref, sheets[0])
-            data = await self._store.get_bytes(ref)  # a changed file fails the whole run
+        if sheet is not None:
+            ref, data = sheet
             try:
                 schedule = read_schedule(data)
             except Exception as e:  # any malformed workbook; the PDFs still make the extract

@@ -67,20 +67,6 @@ class Driver(DomainModel):
             raise ValueError("date_of_birth is in the future")
         return v
 
-    @property
-    def full_name(self) -> str:
-        return " ".join(p for p in (self.first_name, self.last_name) if p)
-
-    def age_on(self, as_of: date) -> int:
-        if self.date_of_birth is None:
-            raise ValueError(f"driver {self.driver_id} has no date of birth")
-        return age_on(self.date_of_birth, as_of)
-
-    def years_licensed(self, as_of: date) -> int | None:
-        if self.license is None or self.license.issued_on is None:
-            return None
-        return age_on(self.license.issued_on, as_of)
-
 
 def age_on(born: date, as_of: date) -> int:
     """Whole years between ``born`` and ``as_of`` (a 29 Feb birthday ages on 1 Mar)."""

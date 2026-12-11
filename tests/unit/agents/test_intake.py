@@ -159,6 +159,18 @@ async def test_a_tampered_file_fails_integrity(
         await rig.agent.run(rig.input(RIDGELINE, ref))
 
 
+async def test_a_changed_schedule_fails_the_run_before_any_llm_call(
+    world: World, maps: AcordMaps, fake_renderer: AcordRenderer, llm_answers: dict[Any, Any]
+) -> None:
+    # A flattened package: every document would be a paid vision call.
+    rig = Rig(scripted_reader(llm_answers), maps)
+    ref = await rig.drop(_package(world, fake_renderer, SUMMIT), SUMMIT)
+    await rig.store.put_bytes(INBOX_BUCKET, f"{SUMMIT}/{SCHEDULE_NAME}", b"changed")
+    with pytest.raises(ObjectIntegrityError):
+        await rig.agent.run(rig.input(SUMMIT, ref))
+    assert rig.llm.requests == []
+
+
 async def test_a_manifest_for_another_submission_is_refused(
     world: World, maps: AcordMaps, fake_renderer: AcordRenderer, llm_answers: dict[Any, Any]
 ) -> None:

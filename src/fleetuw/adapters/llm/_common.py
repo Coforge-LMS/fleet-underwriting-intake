@@ -20,7 +20,9 @@ def parsed_value[T: BaseModel](output: type[T], text: str, stop_reason: str | No
     try:
         return output.model_validate_json(text)
     except ValidationError as e:
-        log.warning("structured output failed validation against %s: %s", output.__name__, e)
+        # Without the input: an answer holds DOBs and licence numbers, and logs reach telemetry.
+        errors = e.errors(include_input=False, include_url=False)
+        log.warning("structured output failed validation against %s: %s", output.__name__, errors)
         return None
 
 

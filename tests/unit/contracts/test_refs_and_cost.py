@@ -6,7 +6,7 @@ import pytest
 from pydantic import ValidationError
 
 from fleetuw.contracts.cost import CostEntry, CostKind, CostSummary, Usage
-from fleetuw.contracts.idempotency import idempotency_key, parse_idempotency_key
+from fleetuw.contracts.idempotency import idempotency_key
 from fleetuw.contracts.refs import ObjectRef
 
 SHA = "0" * 64
@@ -29,10 +29,9 @@ def test_object_ref_is_hashable_and_immutable() -> None:
     assert {ref, ref} == {ref}
 
 
-def test_idempotency_key_round_trip() -> None:
+def test_idempotency_key_format() -> None:
     key = idempotency_key("SUB-0001", "driver_mvr", "D07")
     assert key == "SUB-0001:driver_mvr:D07"
-    assert parse_idempotency_key(key) == ("SUB-0001", "driver_mvr", "D07")
     assert idempotency_key("SUB-0001", "decision") == "SUB-0001:decision:_"
 
 

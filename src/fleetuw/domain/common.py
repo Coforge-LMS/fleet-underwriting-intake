@@ -11,8 +11,6 @@ UsState = Annotated[str, StringConstraints(pattern=r"^[A-Z]{2}$")]
 Money = Annotated[Decimal, Field(ge=0, max_digits=14, decimal_places=2)]
 """Non-negative US dollars with cents. Money is always ``Decimal``, never ``float``."""
 
-SemVer = Annotated[str, StringConstraints(pattern=r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$")]
-
 RATIO_PLACES = Decimal("0.0001")
 CENTS = Decimal("0.01")
 

@@ -73,7 +73,6 @@ class ObjectStoreContract:
 
 
 LLM_ANSWER = Answer(city="Columbus", population=905748)
-LLM_TEXT = "Ridgeline Freight is a clean intermediate-radius risk."
 
 
 def _llm_request(item: str) -> LlmRequest:
@@ -86,7 +85,7 @@ def _llm_request(item: str) -> LlmRequest:
     )
 
 
-LLM_PARSE, LLM_TEXT_REQ, LLM_REFUSE = (_llm_request(i) for i in ("parse", "text", "refuse"))
+LLM_PARSE, LLM_REFUSE = (_llm_request(i) for i in ("parse", "refuse"))
 
 
 class LLMProviderContract:
@@ -103,11 +102,6 @@ class LLMProviderContract:
         assert isinstance(result.value, Answer)
         assert result.usage.input_tokens > 0
         assert result.model == QWEN
-
-    async def test_complete_returns_text(self, llm: LLMProvider) -> None:
-        result = await llm.complete(LLM_TEXT_REQ)
-        assert result.text == LLM_TEXT
-        assert result.stop_reason == "end_turn"
 
     async def test_refusal_is_none_not_an_error(self, llm: LLMProvider) -> None:
         result = await llm.parse(LLM_REFUSE, Answer)
