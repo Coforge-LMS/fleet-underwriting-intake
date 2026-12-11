@@ -10,7 +10,6 @@ import asyncio
 import hmac
 import logging
 from typing import Annotated
-from urllib.parse import unquote_plus
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, status
 from opentelemetry import trace
@@ -20,34 +19,11 @@ from fleetuw.agents.intake import IntakeAgent, artifacts_base, intake_input
 from fleetuw.api.deps import Deps
 from fleetuw.config import infra
 from fleetuw.contracts.activities import IntakeInput
+from fleetuw.contracts.s3_event import S3Event, manifest_keys
 from fleetuw.observability.tracing import span
 from fleetuw.ports.storage import ObjectNotFoundError
 
 log = logging.getLogger("fleetuw.api")
-
-
-class _S3Bucket(BaseModel):
-    name: str
-
-
-class _S3Object(BaseModel):
-    key: str
-
-
-class _S3(BaseModel):
-    bucket: _S3Bucket
-    object: _S3Object
-
-
-class _Record(BaseModel):
-    s3: _S3
-
-
-class MinioEvent(BaseModel):
-    """The subset of a MinIO/S3 bucket notification we need."""
-
-    EventName: str | None = None
-    Records: list[_Record] = Field(default_factory=list)
 
 
 class MinioEventResult(BaseModel):
@@ -125,17 +101,9 @@ def inbox_router(deps: Deps) -> APIRouter:
         status_code=status.HTTP_202_ACCEPTED,
         dependencies=[Depends(check_webhook_token)],
     )
-    async def minio_event(event: MinioEvent, background: BackgroundTasks) -> MinioEventResult:
-        accepted: list[str] = []
-        ignored = 0
-        for record in event.Records:
-            key = unquote_plus(record.s3.object.key)
-            if record.s3.bucket.name == infra.INBOX_BUCKET and key.endswith(
-                infra.INBOX_TRIGGER_SUFFIX
-            ):
-                accepted.append(key)
-            else:
-                ignored += 1
+    async def minio_event(event: S3Event, background: BackgroundTasks) -> MinioEventResult:
+        accepted = manifest_keys(event, infra.INBOX_BUCKET)
+        ignored = len(event.Records) - len(accepted)
         # MinIO's queue is ordered and retries any non-2xx, so a permanent problem (manifest
         # gone or invalid) must be acknowledged, or it blocks every later notification.
         started: list[str] = []

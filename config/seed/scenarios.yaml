@@ -1,12 +1,10 @@
 # Golden scenarios and background volume for `fleetuw seed`.
 #
-# Each persona declares its traits *and the decision it is expected to get*. The expected
-# decisions are asserted against the published ruleset from Phase 4 on; until then
-# `seed-verify` reports them as pending. All data is synthetic: every company, person,
-# FEIN, USDOT number and licence number is made up.
+# Each persona declares the traits its broker package is built from. All data is
+# synthetic: every company, person, FEIN, USDOT number and licence number is made up.
 version: 1
 seed: 20261201
-as_of: 2026-12-01          # "today" for ages, loss valuation and MVR lookback
+as_of: 2026-12-01          # "today" for ages and loss valuation
 effective_date: 2027-01-01 # default policy effective date (one-year terms)
 carrier: { name: Acme Commercial Insurance Company, naic: "99999" }
 
@@ -31,9 +29,7 @@ personas:
     operating_states: [OH, IN, PA, KY]
     inbox_variant: fillable
     received_days_ago: 5
-    csa: { percentiles: { UNSAFE_DRIVING: 22, CRASH_INDICATOR: 18, HOS_COMPLIANCE: 31, VEHICLE_MAINTENANCE: 40, DRIVER_FITNESS: 12 } }
     loss: { years: 3, loss_ratio: "0.32" }
-    expected: { outcome: QUOTE, authority: AUTO, e2e: [1, 10], notes: "Clean risk: straight-through quote." }
 
   - id: summit
     submission_id: SUB-2026-0002
@@ -48,9 +44,7 @@ personas:
     operating_states: [PA, OH, NY, NJ, MD]
     inbox_variant: flattened
     received_days_ago: 4
-    csa: { percentiles: { UNSAFE_DRIVING: 48, CRASH_INDICATOR: 35, HOS_COMPLIANCE: 78, VEHICLE_MAINTENANCE: 52, DRIVER_FITNESS: 20 } }
     loss: { years: 3, loss_ratio: "0.41" }
-    expected: { outcome: REFER, authority: UW1, route_to: UW1, reason_codes: [CSA_HOS_ABOVE_THRESHOLD], e2e: [2, 8], notes: "HOS 78th percentile vs threshold 65; E2E-8 drafts the threshold at 80 so Summit flips to QUOTE (the plan said 75, which 78 still exceeds)." }
 
   - id: bayou
     submission_id: SUB-2026-0003
@@ -65,11 +59,7 @@ personas:
     operating_states: [LA, MS, TX]
     inbox_variant: fillable
     received_days_ago: 3
-    csa: { percentiles: { UNSAFE_DRIVING: 30, CRASH_INDICATOR: 25, HOS_COMPLIANCE: 28, VEHICLE_MAINTENANCE: 45 } }
     loss: { years: 3, loss_ratio: "0.38" }
-    driver_overrides:
-      - { index: 3, violations: [{ acd: A21, months_ago: 14 }] }
-    expected: { outcome: QUOTE, authority: AUTO, excluded_drivers: [D04], e2e: [3], notes: "One DUI driver excluded; 1/10 ineligible is under the 15% limit." }
 
   - id: apex
     submission_id: SUB-2026-0004
@@ -85,9 +75,7 @@ personas:
     operating_states: [IN, IL, OH, MI]
     inbox_variant: fillable
     received_days_ago: 3
-    csa: { profile: HAZMAT, percentiles: { UNSAFE_DRIVING: 35, HOS_COMPLIANCE: 40, HAZMAT_COMPLIANCE: 30 } }
     loss: { years: 3, loss_ratio: "0.29" }
-    expected: { outcome: DECLINE, authority: AUTO, reason_codes: [KO_PROHIBITED_HAZMAT], e2e: [4], notes: "Class 1 explosives: knockout before enrichment, zero MVR orders." }
 
   - id: titan
     submission_id: SUB-2026-0005
@@ -102,9 +90,7 @@ personas:
     operating_states: [TX, OK, LA, AR, NM, KS]
     inbox_variant: fillable
     received_days_ago: 6
-    csa: { percentiles: { UNSAFE_DRIVING: 44, CRASH_INDICATOR: 39, HOS_COMPLIANCE: 50, VEHICLE_MAINTENANCE: 61, DRIVER_FITNESS: 26 } }
     loss: { years: 5, loss_ratio: "0.47" }
-    expected: { outcome: REFER, authority: SENIOR, route_to: SENIOR, reason_codes: [OUT_OF_AUTHORITY], e2e: [5], notes: "48 PUs across 10 ACORD 129 pages; premium above UW2 authority." }
 
   - id: ridgeline_dup
     duplicate_of: ridgeline
@@ -112,7 +98,6 @@ personas:
     broker: BRK-LAKESHORE
     inbox_variant: fillable
     received_days_ago: 1
-    expected: { outcome: DECLINE, authority: AUTO, reason_codes: [CLEARANCE_DUPLICATE], e2e: [6], notes: "Same FEIN/USDOT as SUB-2026-0001 from a second broker within 90 days (run E2E-1 first)." }
 
   - id: prairie
     submission_id: SUB-2026-0007
@@ -127,10 +112,7 @@ personas:
     operating_states: [KS, NE, OK, MO, CO]
     inbox_variant: fillable
     received_days_ago: 2
-    csa: { percentiles: { UNSAFE_DRIVING: 28, CRASH_INDICATOR: 30, HOS_COMPLIANCE: 35, VEHICLE_MAINTENANCE: 42 } }
     loss: { years: 3, loss_ratio: "0.36" }
-    mvr: { pending_polls: 3, error_burst: 2 }
-    expected: { outcome: QUOTE, authority: AUTO, e2e: [7, 11], notes: "Every MVR order stays pending for 3 polls; the first 2 order calls get 503." }
 
   - id: coastal
     submission_id: SUB-2026-0008
@@ -145,10 +127,8 @@ personas:
     operating_states: [FL, GA]
     inbox_variant: scanned
     received_days_ago: 2
-    csa: { percentiles: { UNSAFE_DRIVING: 38, CRASH_INDICATOR: 33, HOS_COMPLIANCE: 41, VEHICLE_MAINTENANCE: 55 } }
     loss: { years: 3, loss_ratio: "0.44" }
     defects: { declared_vehicles: 10, bad_check_digit_vehicle: 4 }
-    expected: { outcome: DECLINE, authority: AUTO, reason_codes: [KO_NON_ADMITTED_STATE], dq_flags: [DQ_VEHICLE_COUNT_MISMATCH, DQ_LOW_CONFIDENCE], e2e: [9], notes: "Scanned ACORD; 9 VINs vs 10 declared; vehicle 5 has a bad check digit, which a scan cannot tell from a misread (low confidence, not invalid); FL is not admitted." }
 
   - id: granite
     submission_id: SUB-2026-0009
@@ -163,10 +143,7 @@ personas:
     operating_states: [IL, IN, WI, IA]
     inbox_variant: fillable
     received_days_ago: 1
-    vendor_outage: true
-    csa: { percentiles: { UNSAFE_DRIVING: 26, CRASH_INDICATOR: 21, HOS_COMPLIANCE: 33, VEHICLE_MAINTENANCE: 37 } }
     loss: { years: 4, loss_ratio: "0.34" }
-    expected: { outcome: QUOTE, authority: AUTO, e2e: [12, 13], notes: "Normal risk; the E2E harness turns the MVR vendor outage on, then off before 'Retry stage'." }
 
 # Background insureds: fillable ACORD only, for volume and parallel-load tests.
 background:
@@ -176,13 +153,11 @@ background:
   drivers_per_pu: [1.0, 1.3]
   states: [OH, PA, IN, IL, TN, LA, TX, KS]
   radius_weights: { LOCAL: 0.3, INTERMEDIATE: 0.45, LONG_HAUL: 0.25 }
-  violation_rate: 0.25          # share of drivers with a minor violation in the lookback
   loss_ratio: ["0.20", "0.65"]
 
 # seed-verify distribution sanity: generated shares must fall inside these bands.
 distribution:
   vehicles: [300, 420]
   drivers: [340, 480]
-  violation_rate: [0.12, 0.40]
   fleet_size_share: { small: [0.60, 1.00] }   # small = 5-20 power units (the program targets 5-50)
   radius_share: { LOCAL: [0.10, 0.50], INTERMEDIATE: [0.25, 0.70], LONG_HAUL: [0.10, 0.50] }

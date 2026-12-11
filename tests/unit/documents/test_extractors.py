@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 
+from fleetuw.adapters.documents import extractors
 from fleetuw.adapters.documents.extractors import (
     AcroFormExtractor,
     LlmFormExtractor,
@@ -202,8 +203,15 @@ async def test_the_instruction_carries_the_answer_schema(
     assert "vehicles" in schema["properties"]
 
 
+def _never_render(*_args: Any, **_kwargs: Any) -> list[bytes]:
+    raise AssertionError("a page was rendered before the context check")
+
+
 async def test_vision_refuses_more_pages_than_the_context_holds(
-    fake_renderer: AcordRenderer, world: World, answers: dict[Any, Any]
+    fake_renderer: AcordRenderer,
+    world: World,
+    answers: dict[Any, Any],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # Ollama silently drops the start of an over-long prompt; fail the read instead.
     tiny = ModelsConfig.model_validate(
@@ -223,6 +231,7 @@ async def test_vision_refuses_more_pages_than_the_context_holds(
         d for d in _docs(fake_renderer, world, PdfVariant.SCANNED)
         if len(sorted_page_text(d[2])) > 1
     )  # fmt: skip
+    monkeypatch.setattr(extractors, "page_pngs", _never_render)  # refused before rendering
     with pytest.raises(ExtractionFailedError, match="context"):
         await ex.extract(pdf, form=spec, variant=PdfVariant.SCANNED, idempotency_key=_key(name))
     assert llm.requests == []

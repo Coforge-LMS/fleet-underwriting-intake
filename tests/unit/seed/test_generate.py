@@ -2,12 +2,10 @@
 
 import hashlib
 import json
-from datetime import date
 
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
-from fleetuw.domain.carrier import BasicCategory, CarrierProfile
 from fleetuw.domain.driver import Endorsement, age_on
 from fleetuw.domain.vin import is_valid_vin
 from fleetuw.seed.generate import (
@@ -22,7 +20,7 @@ from tests.support.paths import CONFIG
 
 # Pinned digest of the whole generated world. It changes when scenarios.yaml, the patterns,
 # the generator, or the locked Faker version change: update it deliberately.
-WORLD_SHA256 = "cab89952b3465f18ae88d2aa70d91667bd7234c1ff1cf87e272e520e1f6666a1"
+WORLD_SHA256 = "2cd79ff05fc53e12b652667aa37431fc650f29eb2e56386ebf45fb0009558ef2"
 
 
 def _digest(w: World) -> str:
@@ -60,26 +58,9 @@ def test_titan_is_the_large_fleet(world: World) -> None:
     assert len(titan.loss_periods) == 5
 
 
-def test_summit_hos_percentile(world: World) -> None:
-    summit = world.by_id("SUB-2026-0002")
-    hos = summit.carrier_safety.basic(BasicCategory.HOS_COMPLIANCE)
-    assert hos is not None
-    assert hos.percentile == 78.0
-    assert hos.threshold == 65
-    assert summit.persona.inbox_variant.value == "flattened"
-
-
-def test_bayou_driver_has_a_recent_dui(world: World) -> None:
-    bayou = world.by_id("SUB-2026-0003")
-    events = bayou.history("D04").events
-    assert [e.acd_code for e in events] == ["A21"]
-    assert date(2025, 9, 1) <= events[0].event_date <= date(2025, 11, 1)  # ~14 months before as_of
-
-
 def test_apex_hauls_class_1_with_hazmat_drivers(world: World) -> None:
     apex = world.by_id("SUB-2026-0004")
     assert need(apex.extract.operations, "ops").hazmat_classes == [1]
-    assert apex.carrier_safety.profile is CarrierProfile.HAZMAT
     assert all(
         d.license and {Endorsement.HAZMAT, Endorsement.TANKER_HAZMAT} & set(d.license.endorsements)
         for d in apex.extract.drivers
@@ -104,12 +85,6 @@ def test_coastal_has_the_dq_defects(world: World) -> None:
     assert invalid == [4]
     assert coastal.extract.insured.mailing_address is not None
     assert coastal.extract.insured.mailing_address.state == "FL"
-
-
-def test_prairie_and_granite_vendor_behaviour(world: World) -> None:
-    prairie = world.by_id("SUB-2026-0007")
-    assert (prairie.mvr_behaviour.pending_polls, prairie.mvr_behaviour.error_burst) == (3, 2)
-    assert world.by_id("SUB-2026-0009").persona.vendor_outage is True
 
 
 def test_corrupt_check_digit_breaks_only_the_check_digit() -> None:
@@ -147,5 +122,3 @@ def test_any_seed_yields_a_valid_world(seed_config: SeedConfig, seed: int) -> No
         for p in s.loss_periods:
             assert 0 <= p.paid <= p.incurred
             assert p.policy_effective < p.policy_expiration
-        for h in s.driver_histories:
-            assert all(e.event_date <= as_of for e in h.events)

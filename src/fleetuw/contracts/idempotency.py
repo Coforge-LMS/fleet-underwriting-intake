@@ -16,8 +16,3 @@ def idempotency_key(submission_id: str, stage: str, item: str = WHOLE_STAGE) -> 
         if not p or SEPARATOR in p:
             raise ValueError(f"idempotency key parts must be non-empty and contain no ':': {p!r}")
     return SEPARATOR.join(parts)
-
-
-def parse_idempotency_key(key: str) -> tuple[str, str, str]:
-    submission_id, stage, item = key.split(SEPARATOR)
-    return submission_id, stage, item

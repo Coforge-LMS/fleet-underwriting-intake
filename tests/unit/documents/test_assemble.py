@@ -14,7 +14,7 @@ from fleetuw.domain.extract import ExtractionPath
 from fleetuw.ports.documents import PdfVariant
 from fleetuw.seed.build import SCHEDULE_NAME, AcordRenderer, driver_schedule
 from fleetuw.seed.generate import World
-from tests.support.acord import registry
+from tests.support.acord import real_blank_cache, registry
 from tests.support.factories import make_settings
 from tests.support.paths import CONFIG
 
@@ -59,13 +59,19 @@ async def test_clean_package_assembles_to_ground_truth_without_flags(
     cdl = out.extract.provenance["drivers[0].license.cdl_class"]
     assert cdl.path is ExtractionPath.XLSX
     assert cdl.document.object_key == f"{sid}/{SCHEDULE_NAME}"
+    paths = {p.path for p in out.extract.provenance.values()}
+    assert paths == {ExtractionPath.ACROFORM, ExtractionPath.XLSX}
     assert dq_checks(out.extract, _maps(maps)).flags == []
 
 
 async def test_coastal_flags_count_mismatch_and_bad_vin(
     fake_renderer: AcordRenderer, world: World, maps: AcordMaps
 ) -> None:
-    out = await _assembly(fake_renderer, world, "SUB-2026-0008")
+    sid = "SUB-2026-0008"
+    out = await _assembly(fake_renderer, world, sid)
+    assert (out.errors, out.conflicts) == ([], [])
+    assert out.extract is not None
+    assert out.extract.flatten() == world.by_id(sid).extract.flatten()  # bad VIN kept, flagged
     report = dq_checks(out.extract, _maps(maps))
     assert report.flags == [DqFlag.DQ_VEHICLE_COUNT_MISMATCH, DqFlag.DQ_INVALID_VIN]
     assert report.details[DqFlag.DQ_VEHICLE_COUNT_MISMATCH] == ["9 vehicles scheduled, 10 declared"]
@@ -111,6 +117,47 @@ async def test_a_rejected_value_is_dropped_not_fatal(
     assert "vehicles[1].garaging_state" in report.details[DqFlag.DQ_MISSING_REQUIRED_FIELD]
 
 
+async def test_a_bad_required_value_drops_its_object_not_the_extract(
+    fake_renderer: AcordRenderer, world: World, maps: AcordMaps
+) -> None:
+    docs = await _sources(fake_renderer, world, "SUB-2026-0001")
+    i = next(i for i, d in enumerate(docs) if d.filename == "acord125.pdf")
+    ex = docs[i].extraction
+    bad = {**ex.values, "insured.mailing_address.state": "Ohio"}
+    docs[i] = SourceDocument(
+        docs[i].filename, docs[i].object_key, ex.model_copy(update={"values": bad})
+    )
+    out = assemble(docs)
+    assert out.extract is not None
+    assert out.extract.insured.mailing_address is None
+    assert out.rejected[-1] == "insured.mailing_address: dropped, no state"
+    report = dq_checks(out.extract, _maps(maps))
+    assert "insured.mailing_address.state" in report.details[DqFlag.DQ_MISSING_REQUIRED_FIELD]
+
+
+async def test_a_driver_missing_a_licence_field_keeps_the_driver(
+    fake_renderer: AcordRenderer, world: World, maps: AcordMaps
+) -> None:
+    docs = await _sources(fake_renderer, world, "SUB-2026-0001")
+    i = next(i for i, d in enumerate(docs) if d.filename == "acord127.pdf")
+    ex, gone = docs[i].extraction, "drivers[0].license.state"
+    assert gone in ex.values
+    values = {k: v for k, v in ex.values.items() if k != gone}
+    prov = {k: v for k, v in ex.provenance.items() if k != gone}
+    docs[i] = SourceDocument(
+        docs[i].filename, docs[i].object_key,
+        ex.model_copy(update={"values": values, "provenance": prov}),
+    )  # fmt: skip
+    out = assemble(docs)
+    truth = world.by_id("SUB-2026-0001").extract
+    assert out.extract is not None
+    assert out.dropped_rows == []
+    assert out.extract.drivers[0].license is None
+    assert out.extract.drivers[0].date_of_birth == truth.drivers[0].date_of_birth
+    report = dq_checks(out.extract, _maps(maps))
+    assert gone in report.details[DqFlag.DQ_MISSING_REQUIRED_FIELD]
+
+
 async def test_a_row_without_a_vin_is_dropped_and_provenance_shifts(
     fake_renderer: AcordRenderer, world: World, maps: AcordMaps
 ) -> None:
@@ -149,6 +196,25 @@ async def test_a_missing_page_leaves_a_gap_and_a_valid_extract(
     second_page_first = world.by_id("SUB-2026-0001").extract.vehicles[5].vin
     assert out.extract.vehicles[0].vin == second_page_first
     assert out.extract.provenance["vehicles[0].vin"].source_field == "Vehicle_VINIdentifier_A"
+
+
+@pytest.mark.acord
+async def test_the_licensed_blanks_assemble_to_ground_truth(world: World, maps: AcordMaps) -> None:
+    cache = real_blank_cache()
+    if cache is None:
+        pytest.skip("licensed ACORD blanks not in .cache/acord (make fetch-acord)")
+
+    def blanks(spec):  # type: ignore[no-untyped-def]
+        data = cache.get(spec)
+        assert data is not None
+        return data
+
+    renderer = AcordRenderer(maps, registry(), blanks, seed=1)
+    sid = "SUB-2026-0002"  # 18 PU, 21 drivers: 125, 127, 163, 129 x4
+    out = await _assembly(renderer, world, sid)
+    assert (out.errors, out.conflicts) == ([], [])
+    assert out.extract is not None
+    assert out.extract.flatten() == world.by_id(sid).extract.flatten()
 
 
 def test_no_insured_means_no_extract() -> None:

@@ -68,14 +68,6 @@ def test_tier_for_model() -> None:
 def test_deployment_defaults_to_the_model_id() -> None:
     cfg = ModelsConfig.model_validate({"tiers": {"classify": {"model": QWEN, "max_tokens": 512}}})
     assert cfg.tier("classify").deployment == QWEN
-    assert cfg.deployment_for(QWEN) == QWEN
-
-
-def test_deployment_override_maps_back_to_the_model() -> None:
-    tier = {"model": QWEN, "deployment": "qwen-prod", "max_tokens": 1}
-    cfg = ModelsConfig.model_validate({"tiers": {"classify": tier}})
-    assert cfg.deployment_for(QWEN) == "qwen-prod"
-    assert cfg.model_for_deployment("qwen-prod") == QWEN
 
 
 def test_unknown_tier_is_a_clear_error() -> None:

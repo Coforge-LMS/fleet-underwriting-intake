@@ -67,13 +67,3 @@ class ModelsConfig(BaseModel):
 
     def tier_for_model(self, model: str) -> ModelTier | None:
         return next((t for t in self.tiers.values() if t.model == model), None)
-
-    def deployment_for(self, model: str) -> str:
-        tier = self.tier_for_model(model)
-        return tier.deployment if tier else model
-
-    def model_for_deployment(self, deployment: str) -> str:
-        for t in self.tiers.values():
-            if t.deployment == deployment:
-                return t.model
-        return deployment

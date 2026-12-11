@@ -20,6 +20,7 @@ from fleetuw.adapters.llm.litellm_llm import LiteLLM
 from fleetuw.adapters.memory import InMemoryObjectStore
 from fleetuw.adapters.queue.sqs import SqsQueue
 from fleetuw.adapters.storage.s3_boto import S3ObjectStore
+from fleetuw.agents.intake import IntakeAgent
 from fleetuw.config.infra import INBOX_BUCKET
 from fleetuw.config.settings import Settings
 from fleetuw.documents.package import AcordMaps
@@ -90,4 +91,15 @@ def build(
         ),
         registry=registry,
         maps=maps,
+    )
+
+
+def intake_agent(a: Adapters) -> IntakeAgent:
+    """The one intake agent recipe, for the API, the CLI and the worker."""
+    return IntakeAgent(
+        object_store=a.object_store,
+        form_identifier=a.form_identifier,
+        document_extractor=a.document_extractor,
+        registry=a.registry,
+        maps=a.maps,
     )

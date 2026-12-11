@@ -80,7 +80,7 @@ def _req(redact: bool) -> LlmRequest:
 async def test_redactor_applies_only_when_requested() -> None:
     seen: list[dict[str, Any]] = []
     llm = PiiRedactingLLM(_llm(seen))
-    await llm.complete(_req(True))
+    await llm.parse(_req(True), Answer)
     await llm.parse(_req(False), Answer)
     assert seen[0]["messages"][-1]["content"] == f"DOB: {REDACTED}"
     assert seen[1]["messages"][-1]["content"] == "DOB: 04/12/1981"
@@ -97,8 +97,6 @@ async def test_metering_attaches_a_priced_cost_entry() -> None:
     assert result.cost.idempotency_key == "SUB-2026-0003:intake:acord127.extract"
     # 100 in x $2 + 20 out x $10 per MTok
     assert result.cost.usd == Decimal("0.000400")
-    text = await llm.complete(_req(False))
-    assert text.cost is not None
 
 
 async def test_refusals_are_still_billed() -> None:
@@ -115,9 +113,9 @@ async def test_budget_refuses_the_call_after_the_cap_is_reached() -> None:
     llm = BudgetLLM(inner, budget_usd=Decimal(1))
     req = LlmRequest(model=QWEN, messages=[{"role": "user", "content": "hi"}],
                      max_tokens=8, idempotency_key="SUB-1:eval:a")  # fmt: skip
-    await llm.complete(req)  # $0.6 spent
+    await llm.parse(req, Answer)  # $0.6 spent
     await llm.parse(req, Answer)  # still under: allowed, overshoots to $1.2
     with pytest.raises(BudgetExceededError, match="budget"):
-        await llm.complete(req)
+        await llm.parse(req, Answer)
     assert len(inner.requests) == 2
     assert llm.spent_usd == Decimal("1.2")

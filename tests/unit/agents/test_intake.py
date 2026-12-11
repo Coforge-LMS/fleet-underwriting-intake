@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import io
 import json
+from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -22,7 +23,7 @@ from fleetuw.documents.package import AcordMaps
 from fleetuw.domain.decision import DqFlag
 from fleetuw.domain.extract import ExtractionPath, SubmissionExtract
 from fleetuw.observability.testing import install
-from fleetuw.ports.llm import LlmRequest, LlmUnavailableError
+from fleetuw.ports.llm import LlmRequest, LlmRequestError, LlmUnavailableError
 from fleetuw.ports.storage import ObjectIntegrityError, get_model
 from fleetuw.seed.build import SCHEDULE_NAME, AcordRenderer, inbox_package
 from fleetuw.seed.generate import World
@@ -158,6 +159,18 @@ async def test_a_tampered_file_fails_integrity(
         await rig.agent.run(rig.input(RIDGELINE, ref))
 
 
+async def test_a_changed_schedule_fails_the_run_before_any_llm_call(
+    world: World, maps: AcordMaps, fake_renderer: AcordRenderer, llm_answers: dict[Any, Any]
+) -> None:
+    # A flattened package: every document would be a paid vision call.
+    rig = Rig(scripted_reader(llm_answers), maps)
+    ref = await rig.drop(_package(world, fake_renderer, SUMMIT), SUMMIT)
+    await rig.store.put_bytes(INBOX_BUCKET, f"{SUMMIT}/{SCHEDULE_NAME}", b"changed")
+    with pytest.raises(ObjectIntegrityError):
+        await rig.agent.run(rig.input(SUMMIT, ref))
+    assert rig.llm.requests == []
+
+
 async def test_a_manifest_for_another_submission_is_refused(
     world: World, maps: AcordMaps, fake_renderer: AcordRenderer, llm_answers: dict[Any, Any]
 ) -> None:
@@ -179,19 +192,27 @@ async def test_no_usable_extract_raises_after_writing_the_billed_report(
     assert manifest.submission_id == COASTAL
 
 
-async def test_an_unavailable_llm_fails_one_document_not_the_run(
-    world: World, maps: AcordMaps, fake_renderer: AcordRenderer, llm_answers: dict[Any, Any]
-) -> None:
+def _reader_raising(
+    llm_answers: dict[Any, Any], error: Exception, when: Callable[[str], bool]
+) -> ScriptedLLM:
+    """The perfect reader, except calls whose idempotency item matches ``when`` raise."""
     reader = scripted_reader(llm_answers)
     perfect = reader.answer
 
     def answer(req: LlmRequest, out: type[BaseModel]) -> BaseModel | None:
-        if item_of(req).startswith("acord163"):
-            raise LlmUnavailableError("LLM returned 429: rate limited")
+        if when(item_of(req)):
+            raise error
         return perfect(req, out)
 
     reader.answer = answer
-    rig = Rig(reader, maps)
+    return reader
+
+
+async def test_a_misconfigured_llm_fails_one_document_not_the_run(
+    world: World, maps: AcordMaps, fake_renderer: AcordRenderer, llm_answers: dict[Any, Any]
+) -> None:
+    error = LlmRequestError("LLM returned 400: bad request")
+    rig = Rig(_reader_raising(llm_answers, error, lambda i: i.startswith("acord163")), maps)
     ref = await rig.drop(_package(world, fake_renderer, SUMMIT), SUMMIT)
     result = await rig.agent.run(rig.input(SUMMIT, ref))
 
@@ -200,8 +221,29 @@ async def test_an_unavailable_llm_fails_one_document_not_the_run(
     failed = [d for d in (await rig.report(SUMMIT)).documents if d.errors]
     assert [d.name for d in failed] == ["acord163_p1.pdf"]
     assert failed[0].identification.edition is not None  # identified, then extraction failed
-    assert failed[0].errors == ["LlmUnavailableError: LLM returned 429: rate limited"]
+    assert failed[0].errors == ["LlmRequestError: LLM returned 400: bad request"]
     assert result.cost.entries > 0  # the other documents are still billed
+
+
+@pytest.mark.parametrize(
+    ("sid", "step"),
+    [(SUMMIT, ".extract"), (COASTAL, ".identify")],  # flattened: extract; scanned: identify too
+)
+async def test_an_unavailable_llm_fails_the_run_before_its_report_so_it_is_retried(
+    world: World,
+    maps: AcordMaps,
+    fake_renderer: AcordRenderer,
+    llm_answers: dict[Any, Any],
+    sid: str,
+    step: str,
+) -> None:
+    # A report marks the run done: written now, the queue would drop the retry as a duplicate.
+    error = LlmUnavailableError("LLM returned 429: rate limited")
+    rig = Rig(_reader_raising(llm_answers, error, lambda i: i.endswith(step)), maps)
+    ref = await rig.drop(_package(world, fake_renderer, sid), sid)
+    with pytest.raises(LlmUnavailableError):
+        await rig.agent.run(rig.input(sid, ref))
+    assert await rig.store.stat(ARTIFACTS_BUCKET, f"extraction/{sid}/run-1.report.json") is None
 
 
 async def test_each_document_is_an_extraction_span_without_values(

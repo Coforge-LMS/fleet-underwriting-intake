@@ -33,6 +33,7 @@ MODELS = ModelsConfig.model_validate(
     }
 )
 PNG_B64 = "iVBORw0KGgo="
+HI = '{"city": "C", "population": 1}'
 
 
 def _req(content: Any = "question", **over: Any) -> LlmRequest:
@@ -133,7 +134,7 @@ def test_strip_reasoning(raw: str, clean: str) -> None:
 # ── the request sent ────────────────────────────────────────────────────────────────────
 async def test_the_tier_deployment_is_the_litellm_model() -> None:
     seen: list[dict[str, Any]] = []
-    await _llm(ok("hi"), seen).complete(_req())
+    await _llm(ok(HI), seen).parse(_req(), Answer)
     assert seen[0]["model"] == QWEN_OLLAMA
     assert seen[0]["max_tokens"] == 64
     assert seen[0]["num_retries"] == 0
@@ -142,13 +143,13 @@ async def test_the_tier_deployment_is_the_litellm_model() -> None:
 async def test_api_base_key_and_timeout_come_from_settings() -> None:
     seen: list[dict[str, Any]] = []
     llm = _llm(
-        ok("hi"),
+        ok(HI),
         seen,
         llm_api_base="http://host.docker.internal:11434",
         llm_api_key="lk-secret",
         llm_timeout_s=42,
     )
-    await llm.complete(_req())
+    await llm.parse(_req(), Answer)
     assert seen[0]["api_base"] == "http://host.docker.internal:11434"
     assert seen[0]["api_key"] == "lk-secret"
     assert seen[0]["timeout"] == 42
@@ -156,7 +157,7 @@ async def test_api_base_key_and_timeout_come_from_settings() -> None:
 
 async def test_unset_base_and_key_are_not_sent() -> None:
     seen: list[dict[str, Any]] = []
-    await _llm(ok("hi"), seen).complete(_req())
+    await _llm(ok(HI), seen).parse(_req(), Answer)
     assert "api_base" not in seen[0]
     assert "api_key" not in seen[0]
 
@@ -170,15 +171,9 @@ async def test_parse_sends_a_json_schema_response_format() -> None:
     assert fmt["json_schema"]["schema"] == strict_schema(Answer)
 
 
-async def test_complete_sends_no_response_format() -> None:
-    seen: list[dict[str, Any]] = []
-    await _llm(ok("hi"), seen).complete(_req())
-    assert "response_format" not in seen[0]
-
-
 async def test_an_unknown_model_is_sent_as_is() -> None:
     seen: list[dict[str, Any]] = []
-    await _llm(ok("hi"), seen).complete(_req(model="ollama_chat/other:1b"))
+    await _llm(ok(HI), seen).parse(_req(model="ollama_chat/other:1b"), Answer)
     assert seen[0]["model"] == "ollama_chat/other:1b"
     assert "num_ctx" not in seen[0]
 
@@ -197,23 +192,23 @@ async def test_the_request_tier_picks_deployment_and_context() -> None:
         }
     )
     seen: list[dict[str, Any]] = []
-    llm = LiteLLM(make_settings(), models=models, acompletion=fake_completion(ok("hi"), seen=seen))
-    await llm.complete(_req(tier="extract_vision"))
-    await llm.complete(_req(tier="classify"))
+    llm = LiteLLM(make_settings(), models=models, acompletion=fake_completion(ok(HI), seen=seen))
+    await llm.parse(_req(tier="extract_vision"), Answer)
+    await llm.parse(_req(tier="classify"), Answer)
     assert (seen[0]["model"], seen[0]["num_ctx"]) == (QWEN_OLLAMA, 32768)
     assert (seen[1]["model"], seen[1]["num_ctx"]) == ("ollama_chat/small:1b", 8192)
 
 
 async def test_an_unknown_tier_is_a_request_error() -> None:
     with pytest.raises(LlmRequestError, match="tier"):
-        await _llm(ok("hi")).complete(_req(tier="nope"))
+        await _llm(ok(HI)).parse(_req(tier="nope"), Answer)
 
 
 async def test_ollama_gets_the_tier_context_window() -> None:
     # Ollama loads a model with a 4096-token context unless told otherwise; one page image
     # alone is about 4000 tokens at 300 dpi, so the extraction prompt would be silently cut.
     seen: list[dict[str, Any]] = []
-    await _llm(ok("hi"), seen).complete(_req())
+    await _llm(ok(HI), seen).parse(_req(), Answer)
     assert seen[0]["num_ctx"] == 32768
 
 
@@ -226,8 +221,8 @@ async def test_other_providers_get_no_num_ctx() -> None:
     }
     models = ModelsConfig.model_validate({"tiers": {"t": tier}})
     seen: list[dict[str, Any]] = []
-    llm = LiteLLM(make_settings(), models=models, acompletion=fake_completion(ok("hi"), seen=seen))
-    await llm.complete(_req())
+    llm = LiteLLM(make_settings(), models=models, acompletion=fake_completion(ok(HI), seen=seen))
+    await llm.parse(_req(), Answer)
     assert seen[0]["model"] == "bedrock/qwen.x"
     assert "num_ctx" not in seen[0]
 
@@ -237,9 +232,9 @@ async def test_bedrock_gets_the_aws_region_and_ollama_does_not() -> None:
     models = ModelsConfig.model_validate({"tiers": {"t": tier}})
     seen: list[dict[str, Any]] = []
     settings = make_settings(aws_region="us-west-2")
-    llm = LiteLLM(settings, models=models, acompletion=fake_completion(ok("hi"), seen=seen))
-    await llm.complete(_req())
-    await _llm(ok("hi"), seen).complete(_req())
+    llm = LiteLLM(settings, models=models, acompletion=fake_completion(ok(HI), seen=seen))
+    await llm.parse(_req(), Answer)
+    await _llm(ok(HI), seen).parse(_req(), Answer)
     assert seen[0]["aws_region_name"] == "us-west-2"
     assert "aws_region_name" not in seen[1]
     assert llm.provider == "bedrock"
@@ -249,16 +244,16 @@ async def test_the_tier_temperature_is_sent() -> None:
     tier = {"model": QWEN, "deployment": QWEN_OLLAMA, "max_tokens": 8, "temperature": 0}
     models = ModelsConfig.model_validate({"tiers": {"t": tier}})
     seen: list[dict[str, Any]] = []
-    llm = LiteLLM(make_settings(), models=models, acompletion=fake_completion(ok("hi"), seen=seen))
+    llm = LiteLLM(make_settings(), models=models, acompletion=fake_completion(ok(HI), seen=seen))
 
-    await llm.complete(_req())
+    await llm.parse(_req(), Answer)
 
     assert seen[0]["temperature"] == 0
 
 
 async def test_no_temperature_unless_the_tier_sets_it() -> None:
     seen: list[dict[str, Any]] = []
-    await _llm(ok("hi"), seen).complete(_req())
+    await _llm(ok(HI), seen).parse(_req(), Answer)
     assert "temperature" not in seen[0]
 
 
@@ -272,14 +267,14 @@ def _peak_in_flight(max_concurrency: int | None) -> int:
         peak = max(peak, in_flight)
         await asyncio.sleep(0)
         in_flight -= 1
-        return ok("hi")({})
+        return ok(HI)({})
 
     tier = {"model": QWEN, "deployment": QWEN_OLLAMA, "max_tokens": 8}
     models = ModelsConfig.model_validate({"tiers": {"t": tier}, "max_concurrency": max_concurrency})
     llm = LiteLLM(make_settings(), models=models, acompletion=acompletion)
 
     async def three() -> None:
-        await asyncio.gather(*(llm.complete(_req()) for _ in range(3)))
+        await asyncio.gather(*(llm.parse(_req(), Answer) for _ in range(3)))
 
     asyncio.run(three())
     return peak
@@ -303,9 +298,9 @@ async def test_parse_validates_the_answer_after_stripping_reasoning() -> None:
     assert result.stop_reason == "end_turn"
 
 
-async def test_complete_returns_content_not_reasoning() -> None:
-    result = await _llm(ok("Hello there", reasoning="The user wants a greeting")).complete(_req())
-    assert result.text == "Hello there"
+async def test_parse_reads_the_content_not_the_reasoning() -> None:
+    result = await _llm(ok(HI, reasoning="The user wants a city")).parse(_req(), Answer)
+    assert result.value == Answer(city="C", population=1)
 
 
 async def test_running_out_of_tokens_while_reasoning_is_no_answer() -> None:
@@ -320,6 +315,16 @@ async def test_invalid_json_is_none_with_usage_kept() -> None:
     result = await _llm(ok("not json")).parse(_req(), Answer)
     assert result.value is None
     assert result.usage.input_tokens == 100
+
+
+async def test_a_rejected_answer_is_logged_without_its_values(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # Answers hold DOBs and licence numbers, and fleetuw logs reach the telemetry bucket.
+    result = await _llm(ok('{"city": "K1234567"}')).parse(_req(), Answer)
+    assert result.value is None
+    assert "population" in caplog.text
+    assert "K1234567" not in caplog.text
 
 
 @pytest.mark.parametrize(
@@ -342,7 +347,7 @@ async def test_cached_prompt_tokens_are_split_out_and_writes_are_not_subtracted(
         "prompt_tokens_details": {"cached_tokens": 3_000},
         "cache_creation_input_tokens": 4_000,
     }
-    result = await _llm(ok("hi", usage=usage)).complete(_req())
+    result = await _llm(ok(HI, usage=usage)).parse(_req(), Answer)
     assert result.usage.input_tokens == 7_000
     assert result.usage.cache_read_input_tokens == 3_000
     assert result.usage.cache_creation_input_tokens == 4_000
@@ -350,7 +355,7 @@ async def test_cached_prompt_tokens_are_split_out_and_writes_are_not_subtracted(
 
 async def test_usage_counts_prompt_and_completion_tokens() -> None:
     usage = {"prompt_tokens": 1500, "completion_tokens": 300, "total_tokens": 1800}
-    result = await _llm(ok("hi", usage=usage)).complete(_req())
+    result = await _llm(ok(HI, usage=usage)).parse(_req(), Answer)
     assert result.usage.input_tokens == 1500
     assert result.usage.output_tokens == 300
     assert result.usage.cache_read_input_tokens == 0
@@ -358,12 +363,12 @@ async def test_usage_counts_prompt_and_completion_tokens() -> None:
 
 
 async def test_latency_is_recorded() -> None:
-    result = await _llm(ok("hi")).complete(_req())
+    result = await _llm(ok(HI)).parse(_req(), Answer)
     assert result.latency_ms is not None
 
 
 def test_provider_is_the_deployment_prefix() -> None:
-    assert _llm(ok("hi")).provider == "ollama"
+    assert _llm(ok(HI)).provider == "ollama"
 
 
 # ── errors ──────────────────────────────────────────────────────────────────────────────
@@ -391,7 +396,7 @@ PERMANENT = [
 @pytest.mark.parametrize("error", TRANSIENT, ids=lambda e: type(e).__name__)
 async def test_transient_errors_are_retryable(error: Exception) -> None:
     with pytest.raises(LlmUnavailableError):
-        await _llm(raises(error)).complete(_req())
+        await _llm(raises(error)).parse(_req(), Answer)
 
 
 @pytest.mark.parametrize("error", [*PERMANENT, ValueError("unknown provider: olama_chat")],
@@ -414,7 +419,7 @@ def _fails_first(error: Exception, times: int = 1) -> Any:
         calls["n"] += 1
         if calls["n"] <= times:
             raise error
-        return ok("hi")(kwargs)
+        return ok(HI)(kwargs)
 
     return handler
 
@@ -422,15 +427,15 @@ def _fails_first(error: Exception, times: int = 1) -> Any:
 async def test_a_rate_limit_is_retried_then_answered() -> None:
     seen: list[dict[str, Any]] = []
     busy = llm_errors.RateLimitError("busy", llm_provider="bedrock", model=QWEN_OLLAMA)
-    result = await _llm(_fails_first(busy), seen).complete(_req())
-    assert (result.text, len(seen)) == ("hi", 2)
+    result = await _llm(_fails_first(busy), seen).parse(_req(), Answer)
+    assert (result.value, len(seen)) == (Answer(city="C", population=1), 2)
 
 
 async def test_a_transient_error_gives_up_after_three_tries() -> None:
     seen: list[dict[str, Any]] = []
     down = llm_errors.ServiceUnavailableError("down", llm_provider="ollama", model=QWEN_OLLAMA)
     with pytest.raises(LlmUnavailableError):
-        await _llm(raises(down), seen).complete(_req())
+        await _llm(raises(down), seen).parse(_req(), Answer)
     assert len(seen) == 3
 
 
@@ -439,7 +444,7 @@ async def test_a_timeout_is_not_retried() -> None:
     seen: list[dict[str, Any]] = []
     slow = llm_errors.Timeout("slow", model=QWEN_OLLAMA, llm_provider="ollama")
     with pytest.raises(LlmUnavailableError):
-        await _llm(raises(slow), seen).complete(_req())
+        await _llm(raises(slow), seen).parse(_req(), Answer)
     assert len(seen) == 1
 
 

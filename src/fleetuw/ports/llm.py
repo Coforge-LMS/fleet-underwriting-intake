@@ -31,17 +31,6 @@ class LlmRequest(BaseModel):
     )
 
 
-class LlmText(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    text: str
-    model: str
-    usage: Usage
-    stop_reason: str | None = None
-    cost: CostEntry | None = Field(default=None, description="Set by the metering decorator")
-    latency_ms: int | None = Field(default=None, ge=0)
-
-
 class LlmParsed[T: BaseModel](BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -55,8 +44,6 @@ class LlmParsed[T: BaseModel](BaseModel):
 
 @runtime_checkable
 class LLMProvider(Protocol):
-    async def complete(self, request: LlmRequest) -> LlmText: ...
-
     async def parse[T: BaseModel](self, request: LlmRequest, output: type[T]) -> LlmParsed[T]:
         """Structured output validated against ``output``."""
         ...

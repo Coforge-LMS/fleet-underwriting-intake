@@ -15,7 +15,7 @@ from opentelemetry import trace
 from opentelemetry.trace import Span
 from pydantic import BaseModel
 
-from fleetuw.ports.llm import LlmParsed, LLMProvider, LlmRequest, LlmText
+from fleetuw.ports.llm import LlmParsed, LLMProvider, LlmRequest
 
 TRACER: Final = "fleetuw"
 
@@ -38,12 +38,6 @@ class TracedLLM:
     @property
     def provider(self) -> str:
         return str(getattr(self.inner, "provider", "unknown"))
-
-    async def complete(self, request: LlmRequest) -> LlmText:
-        with self._span(request) as s:
-            result = await self.inner.complete(request)
-            self._finish(s, result)
-            return result
 
     async def parse[T: BaseModel](self, request: LlmRequest, output: type[T]) -> LlmParsed[T]:
         with self._span(request, output=output.__name__) as s:
@@ -70,7 +64,7 @@ class TracedLLM:
             yield s
 
     @staticmethod
-    def _finish(s: Span, result: LlmText | LlmParsed[Any]) -> None:
+    def _finish(s: Span, result: LlmParsed[Any]) -> None:
         u = result.usage
         s.set_attributes(
             {

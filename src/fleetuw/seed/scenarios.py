@@ -1,4 +1,4 @@
-"""``config/seed/scenarios.yaml``: personas, their traits and expected decisions."""
+"""``config/seed/scenarios.yaml``: personas and their traits."""
 
 import hashlib
 import random
@@ -10,11 +10,7 @@ from typing import Literal, Self
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from fleetuw.domain.carrier import AuthorityStatus, BasicCategory, CarrierProfile, SafetyRating
 from fleetuw.domain.common import UsState
-from fleetuw.domain.decision import Authority, Outcome
-from fleetuw.domain.driver import LicenseStatus
-from fleetuw.domain.violations import AcdCode
 from fleetuw.ports.documents import PdfVariant
 
 
@@ -36,50 +32,14 @@ class BrokerSpec(_Spec):
     licensed_states: list[UsState]
 
 
-class CsaSpec(_Spec):
-    profile: CarrierProfile = CarrierProfile.GENERAL
-    percentiles: dict[BasicCategory, float | None] = Field(default_factory=dict)
-    authority_status: AuthorityStatus = AuthorityStatus.ACTIVE
-    safety_rating: SafetyRating = SafetyRating.SATISFACTORY
-
-
 class LossSpec(_Spec):
     years: int = Field(ge=1, le=5)
     loss_ratio: Decimal = Field(ge=0, le=3)
 
 
-class MvrBehaviour(_Spec):
-    """How the SambaSafety mock treats this driver's licence."""
-
-    pending_polls: int = Field(default=0, ge=0, description="Polls answered 'pending'")
-    error_burst: int = Field(default=0, ge=0, description="503s before the order succeeds")
-
-
-class ViolationSpec(_Spec):
-    acd: AcdCode
-    months_ago: int = Field(ge=0, le=60)
-
-
-class DriverOverride(_Spec):
-    index: int = Field(ge=0)
-    violations: list[ViolationSpec] = Field(default_factory=list)
-    license_status: LicenseStatus | None = None
-
-
 class Defects(_Spec):
     declared_vehicles: int | None = Field(default=None, ge=0)
     bad_check_digit_vehicle: int | None = Field(default=None, ge=0)
-
-
-class Expected(_Spec):
-    outcome: Outcome
-    authority: Authority
-    route_to: Authority | None = None
-    reason_codes: list[str] = Field(default_factory=list)
-    dq_flags: list[str] = Field(default_factory=list)
-    excluded_drivers: list[str] = Field(default_factory=list)
-    e2e: list[int] = Field(default_factory=list)
-    notes: str = ""
 
 
 class PersonaSpec(_Spec):
@@ -98,15 +58,9 @@ class PersonaSpec(_Spec):
     commodities: list[str] = Field(default_factory=list)
     hazmat_classes: list[int] = Field(default_factory=list)
     operating_states: list[UsState] = Field(default_factory=list)
-    csa: CsaSpec = Field(default_factory=CsaSpec)
     loss: LossSpec | None = None
-    mvr: MvrBehaviour = Field(default_factory=MvrBehaviour)
-    violation_rate: float = Field(default=0.0, ge=0, le=1)
-    driver_overrides: list[DriverOverride] = Field(default_factory=list)
     defects: Defects = Field(default_factory=Defects)
-    vendor_outage: bool = False
     golden: bool = True
-    expected: Expected | None = None
 
     @model_validator(mode="after")
     def _complete(self) -> Self:
@@ -136,14 +90,12 @@ class BackgroundSpec(_Spec):
     drivers_per_pu: tuple[float, float]
     states: list[UsState]
     radius_weights: dict[Literal["LOCAL", "INTERMEDIATE", "LONG_HAUL"], float]
-    violation_rate: float = Field(ge=0, le=1)
     loss_ratio: tuple[Decimal, Decimal]
 
 
 class DistributionSpec(_Spec):
     vehicles: tuple[int, int]
     drivers: tuple[int, int]
-    violation_rate: tuple[float, float]
     fleet_size_share: dict[Literal["small"], tuple[float, float]]
     radius_share: dict[Literal["LOCAL", "INTERMEDIATE", "LONG_HAUL"], tuple[float, float]]
 

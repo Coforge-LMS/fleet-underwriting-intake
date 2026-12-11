@@ -25,7 +25,6 @@ boto3 is synchronous; calls run in a worker thread so the event loop is never bl
 
 import asyncio
 import hashlib
-from collections.abc import Mapping
 from typing import Any
 
 import boto3
@@ -66,9 +65,8 @@ class S3ObjectStore:
         data: bytes,
         *,
         content_type: str = "application/octet-stream",
-        metadata: Mapping[str, str] | None = None,
     ) -> ObjectRef:
-        return await asyncio.to_thread(self._put, bucket, key, data, content_type, metadata)
+        return await asyncio.to_thread(self._put, bucket, key, data, content_type)
 
     async def get_bytes(self, ref: ObjectRef) -> bytes:
         data = await asyncio.to_thread(self._get, ref.bucket, ref.key)
@@ -95,21 +93,14 @@ class S3ObjectStore:
         return await asyncio.to_thread(run)
 
     # ── sync internals ──────────────────────────────────────────────────────────────────
-    def _put(
-        self,
-        bucket: str,
-        key: str,
-        data: bytes,
-        content_type: str,
-        metadata: Mapping[str, str] | None,
-    ) -> ObjectRef:
+    def _put(self, bucket: str, key: str, data: bytes, content_type: str) -> ObjectRef:
         sha = hashlib.sha256(data).hexdigest()
         self.client.put_object(
             Bucket=self.physical(bucket),
             Key=key,
             Body=data,
             ContentType=content_type,
-            Metadata={**(metadata or {}), SHA_META: sha},
+            Metadata={SHA_META: sha},
         )
         return ObjectRef(
             bucket=bucket, key=key, sha256=sha, size=len(data), content_type=content_type
@@ -122,7 +113,7 @@ class S3ObjectStore:
         sha = hashlib.sha256(data).hexdigest()
         if current is not None and current.sha256 == sha:
             return current, False
-        return self._put(bucket, key, data, content_type, None), True
+        return self._put(bucket, key, data, content_type), True
 
     def _get(self, bucket: str, key: str) -> bytes:
         try:

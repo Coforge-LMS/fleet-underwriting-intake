@@ -18,22 +18,7 @@ from fleetuw.config.settings import Settings
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
-    from fleetuw.agents.intake import IntakeAgent
-    from fleetuw.config.wiring import Adapters
-
 intake_app = typer.Typer(help="Run intake (the AWS task's entrypoint).", no_args_is_help=True)
-
-
-def _agent(a: "Adapters") -> "IntakeAgent":
-    from fleetuw.agents import intake
-
-    return intake.IntakeAgent(
-        object_store=a.object_store,
-        form_identifier=a.form_identifier,
-        document_extractor=a.document_extractor,
-        registry=a.registry,
-        maps=a.maps,
-    )
 
 
 def _logging(settings: Settings) -> None:
@@ -54,7 +39,7 @@ def intake_run(submission_id: Annotated[str, typer.Argument(help="e.g. SUB-2026-
     settings = Settings()
     _logging(settings)
     adapters = wiring.build(settings)
-    agent = _agent(adapters)
+    agent = wiring.intake_agent(adapters)
     key = f"{submission_id}/manifest.json"
 
     async def run() -> None:
@@ -108,7 +93,7 @@ def intake_worker(
     worker = IntakeWorker(
         store=adapters.object_store,
         queue=wiring.inbox_queue(settings),
-        agent=_agent(adapters),
+        agent=wiring.intake_agent(adapters),
         inbox_bucket=wiring.inbox_bucket_name(settings),
     )
 

@@ -12,7 +12,7 @@ from pydantic import BaseModel
 
 from fleetuw.config.settings import Settings, get_settings
 from fleetuw.cost.pricing import Pricing
-from fleetuw.ports.llm import LlmParsed, LLMProvider, LlmRequest, LlmRequestError, LlmText
+from fleetuw.ports.llm import LlmParsed, LLMProvider, LlmRequest, LlmRequestError
 
 REDACTED = "[REDACTED]"
 
@@ -82,9 +82,6 @@ class PiiRedactingLLM(_Decorator):
             return request
         return request.model_copy(update={"messages": redact_messages(request.messages)})
 
-    async def complete(self, request: LlmRequest) -> LlmText:
-        return await self.inner.complete(self._apply(request))
-
     async def parse[T: BaseModel](self, request: LlmRequest, output: type[T]) -> LlmParsed[T]:
         return await self.inner.parse(self._apply(request), output)
 
@@ -105,18 +102,15 @@ class MeteredLLM(_Decorator):
         super().__init__(inner)
         self._pricing = pricing or Pricing.from_yaml((settings or get_settings()).pricing_file)
 
-    async def complete(self, request: LlmRequest) -> LlmText:
-        result = await self.inner.complete(request)
-        return result.model_copy(update={"cost": self._entry(request, result.model, result)})
-
     async def parse[T: BaseModel](self, request: LlmRequest, output: type[T]) -> LlmParsed[T]:
         result = await self.inner.parse(request, output)
-        return result.model_copy(update={"cost": self._entry(request, result.model, result)})
-
-    def _entry(self, request: LlmRequest, model: str, result: LlmText | LlmParsed[Any]) -> Any:
-        return self._pricing.llm_entry(
-            model, result.usage, idempotency_key=request.idempotency_key, provider=self.provider
+        cost = self._pricing.llm_entry(
+            result.model,
+            result.usage,
+            idempotency_key=request.idempotency_key,
+            provider=self.provider,
         )
+        return result.model_copy(update={"cost": cost})
 
 
 class BudgetExceededError(LlmRequestError):
@@ -135,21 +129,12 @@ class BudgetLLM(_Decorator):
         self.budget_usd = budget_usd
         self.spent_usd = Decimal(0)
 
-    async def complete(self, request: LlmRequest) -> LlmText:
-        self._check(request)
-        result = await self.inner.complete(request)
-        self.spent_usd += result.cost.usd if result.cost else Decimal(0)
-        return result
-
     async def parse[T: BaseModel](self, request: LlmRequest, output: type[T]) -> LlmParsed[T]:
-        self._check(request)
-        result = await self.inner.parse(request, output)
-        self.spent_usd += result.cost.usd if result.cost else Decimal(0)
-        return result
-
-    def _check(self, request: LlmRequest) -> None:
         if self.spent_usd >= self.budget_usd:
             raise BudgetExceededError(
                 f"budget ${self.budget_usd} reached (spent ${self.spent_usd}); "
                 f"not calling {request.idempotency_key}"
             )
+        result = await self.inner.parse(request, output)
+        self.spent_usd += result.cost.usd if result.cost else Decimal(0)
+        return result

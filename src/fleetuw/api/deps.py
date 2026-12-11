@@ -1,6 +1,5 @@
 """What the routes use, built on first use (``/healthz`` needs none)."""
 
-from fleetuw.agents import intake
 from fleetuw.agents.intake import IntakeAgent
 from fleetuw.config import wiring
 from fleetuw.config.settings import Settings
@@ -26,12 +25,5 @@ class Deps:
     @property
     def intake(self) -> IntakeAgent:
         if self._intake is None:
-            a = self.adapters
-            self._intake = intake.IntakeAgent(
-                object_store=a.object_store,
-                form_identifier=a.form_identifier,
-                document_extractor=a.document_extractor,
-                registry=a.registry,
-                maps=a.maps,
-            )
+            self._intake = wiring.intake_agent(self.adapters)
         return self._intake

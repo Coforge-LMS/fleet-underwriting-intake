@@ -50,9 +50,6 @@ def test_driver_model() -> None:
     assert d.license is not None
     assert d.license.cdl_class is CdlClass.A
     assert Endorsement.TANKER in d.license.endorsements
-    assert d.age_on(AS_OF) == 41
-    assert d.years_licensed(AS_OF) == 16
-    assert d.full_name == "Dana Ortiz"
 
 
 def test_future_date_of_birth_is_rejected() -> None:

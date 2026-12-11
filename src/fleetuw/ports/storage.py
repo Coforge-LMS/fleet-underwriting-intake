@@ -1,6 +1,5 @@
 """ObjectStore: S3-compatible blob storage (MinIO), addressed by content-pinned refs."""
 
-from collections.abc import Mapping
 from typing import Protocol, runtime_checkable
 
 from pydantic import BaseModel
@@ -27,7 +26,6 @@ class ObjectStore(Protocol):
         data: bytes,
         *,
         content_type: str = "application/octet-stream",
-        metadata: Mapping[str, str] | None = None,
     ) -> ObjectRef:
         """Store bytes and return a ref pinned to their sha256. Same bytes → same ref."""
         ...

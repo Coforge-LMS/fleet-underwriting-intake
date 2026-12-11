@@ -43,7 +43,6 @@ from fleetuw.ports.llm import (
     LlmParsed,
     LlmRequest,
     LlmRequestError,
-    LlmText,
     LlmUnavailableError,
 )
 
@@ -87,17 +86,6 @@ class LiteLLM:
         found = {_provider_of(t.deployment) for t in tiers}
         return found.pop() if len(found) == 1 else "litellm"
 
-    async def complete(self, request: LlmRequest) -> LlmText:
-        resp, latency = await self._create(request, response_format=None)
-        choice = resp.choices[0]
-        return LlmText(
-            text=strip_reasoning(choice.message.content or ""),
-            model=request.model,
-            usage=usage_from(resp.usage),
-            stop_reason=_stop_reason(choice.finish_reason),
-            latency_ms=latency,
-        )
-
     async def parse[T: BaseModel](self, request: LlmRequest, output: type[T]) -> LlmParsed[T]:
         resp, latency = await self._create(request, response_format=self._format(output))
         choice = resp.choices[0]
@@ -126,7 +114,7 @@ class LiteLLM:
         return self._schemas[output]
 
     async def _create(
-        self, request: LlmRequest, *, response_format: dict[str, Any] | None
+        self, request: LlmRequest, *, response_format: dict[str, Any]
     ) -> tuple[Any, int]:
         s = self._settings
         tier = self._tier(request)
@@ -137,13 +125,12 @@ class LiteLLM:
             "max_tokens": request.max_tokens,
             "timeout": s.llm_timeout_s,
             "num_retries": 0,
+            "response_format": response_format,
         }
         if s.llm_api_base:
             kwargs["api_base"] = s.llm_api_base
         if s.llm_api_key is not None:
             kwargs["api_key"] = s.llm_api_key.get_secret_value()
-        if response_format is not None:
-            kwargs["response_format"] = response_format
         if tier and tier.temperature is not None:
             kwargs["temperature"] = tier.temperature
         if tier and tier.context_window and _provider_of(deployment) == "ollama":

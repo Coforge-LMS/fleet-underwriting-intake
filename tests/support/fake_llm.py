@@ -9,9 +9,9 @@ from pydantic import BaseModel
 
 from fleetuw.adapters.documents.form_identifier import IdentifiedForm
 from fleetuw.contracts.cost import CostEntry, CostKind, Usage
-from fleetuw.contracts.idempotency import parse_idempotency_key
+from fleetuw.contracts.idempotency import SEPARATOR
 from fleetuw.documents.package import AcordMaps
-from fleetuw.ports.llm import LlmParsed, LlmRequest, LlmText
+from fleetuw.ports.llm import LlmParsed, LlmRequest
 from fleetuw.seed.build import AcordRenderer
 from fleetuw.seed.generate import World
 from tests.support.acord import registry
@@ -24,10 +24,9 @@ class ScriptedLLM:
 
     provider = "scripted"
 
-    def __init__(self, answer: Answerer, *, usd: str = "0.001", text: str = "ok") -> None:
+    def __init__(self, answer: Answerer, *, usd: str = "0.001") -> None:
         self.answer = answer
         self.usd = Decimal(usd)
-        self.text = text
         self.requests: list[LlmRequest] = []
 
     def _cost(self, request: LlmRequest) -> CostEntry:
@@ -38,16 +37,6 @@ class ScriptedLLM:
             usage=Usage(input_tokens=100, output_tokens=10),
             usd=self.usd,
             idempotency_key=request.idempotency_key,
-        )
-
-    async def complete(self, request: LlmRequest) -> LlmText:
-        self.requests.append(request)
-        return LlmText(
-            text=self.text,
-            model=request.model,
-            usage=Usage(input_tokens=100, output_tokens=10),
-            stop_reason="end_turn",
-            cost=self._cost(request),
         )
 
     async def parse[T: BaseModel](self, request: LlmRequest, output: type[T]) -> LlmParsed[T]:
@@ -68,8 +57,13 @@ def call_everything(request: LlmRequest, output: type[BaseModel]) -> BaseModel:
     return output.model_validate({"calls": json.loads(request.messages[0]["content"])})
 
 
+def _key_parts(request: LlmRequest) -> list[str]:
+    """``{submission_id}:{stage}:{item}`` split into its three parts."""
+    return request.idempotency_key.split(SEPARATOR)
+
+
 def item_of(request: LlmRequest) -> str:
-    return parse_idempotency_key(request.idempotency_key)[2]
+    return _key_parts(request)[2]
 
 
 def blocks(request: LlmRequest) -> list[dict[str, Any]]:
@@ -85,7 +79,7 @@ def perfect_reader(
     from fleetuw.documents.llm_schema import from_acro_fields
 
     def answer(request: LlmRequest, _out: type[BaseModel]) -> BaseModel:
-        sid, _stage, item = parse_idempotency_key(request.idempotency_key)
+        sid, _stage, item = _key_parts(request)
         filename = item.removesuffix(".extract")
         fmap, values = answers[(sid, filename)]
         return from_acro_fields(fmap, values)

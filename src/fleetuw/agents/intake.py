@@ -44,6 +44,7 @@ from fleetuw.ports.documents import (
     FormIdentifier,
     PdfVariant,
 )
+from fleetuw.ports.llm import LlmUnavailableError
 from fleetuw.ports.storage import ObjectNotFoundError, ObjectStore, get_model, put_model
 
 log = logging.getLogger(__name__)
@@ -163,14 +164,17 @@ class IntakeAgent:
     async def _extract_document(
         self, inp: IntakeInput, pdf: bytes, name: str, s: Span
     ) -> tuple[DocumentReport, DocumentExtraction | None, list[CostEntry]]:
-        # RuntimeError: a PDF PyMuPDF cannot open, or an LLM call that is unavailable
-        # (LlmUnavailableError) or misconfigured (LlmRequestError).
+        # RuntimeError fails this document only: a PDF PyMuPDF cannot open, or an LLM call
+        # that is misconfigured (LlmRequestError). LlmUnavailableError (timeout, 429, 5xx) fails
+        # the run before its report, so the queue or the startup resume runs it again.
         try:
             ident = await self._identifier.identify(
                 pdf,
                 filename=name,
                 idempotency_key=idempotency_key(inp.submission_id, inp.stage, f"{name}.identify"),
             )
+        except LlmUnavailableError:
+            raise
         except RuntimeError as e:
             # Variant and page count are unknown here; the error says why.
             unknown = FormIdentification(
@@ -193,6 +197,8 @@ class IntakeAgent:
                 variant=ident.variant,
                 idempotency_key=idempotency_key(inp.submission_id, inp.stage, f"{name}.extract"),
             )
+        except LlmUnavailableError:
+            raise
         except RuntimeError as e:
             return self._failed(inp, name, ident, spent, e)
         spent += got.cost_entries
@@ -221,6 +227,10 @@ class IntakeAgent:
             )
         pdfs = [f for f in manifest.files if f.kind is FileKind.PDF]
         sheets = [f for f in manifest.files if f.kind is FileKind.SPREADSHEET]
+        sheet: tuple[ObjectRef, bytes] | None = None
+        if sheets:  # read first: a changed file fails the whole run, before any LLM spend
+            ref = self._ref(inp.manifest_ref, sheets[0])
+            sheet = (ref, await self._store.get_bytes(ref))
         try:  # unlike gather, a failure cancels the documents still running
             async with asyncio.TaskGroup() as tg:
                 tasks = [
@@ -238,9 +248,8 @@ class IntakeAgent:
         ]
         schedule = schedule_key = None
         schedule_errors: list[str] = []
-        if sheets:
-            ref = self._ref(inp.manifest_ref, sheets[0])
-            data = await self._store.get_bytes(ref)  # a changed file fails the whole run
+        if sheet is not None:
+            ref, data = sheet
             try:
                 schedule = read_schedule(data)
             except Exception as e:  # any malformed workbook; the PDFs still make the extract
