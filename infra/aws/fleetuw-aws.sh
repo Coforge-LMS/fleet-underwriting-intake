@@ -1,21 +1,23 @@
 #!/usr/bin/env bash
 # The fleetuw intake pipeline on AWS (docs/aws-runbook.md). The resources are the CloudFormation
-# stack "fleetuw" (infra/aws/fleetuw.yaml); this script does what CloudFormation cannot.
+# stack "<prefix>pipeline" (infra/aws/fleetuw.yaml); this script does what CloudFormation cannot.
 #
 #   infra/aws/fleetuw-aws.sh up     deploy or update the stack, push the worker image, upload the
 #                                   email collector's code
-#   infra/aws/fleetuw-aws.sh run    start one worker task that drains the queue, wait, show its log
+#   infra/aws/fleetuw-aws.sh run    start one extra worker task that drains the queue, wait, show
+#                                   its log (not needed while the always-on worker runs)
 #   infra/aws/fleetuw-aws.sh down   empty the buckets, then delete the stack
 #
 # Uses your AWS CLI login, e.g. `aws sso login --profile coforge-sandbox` and
 # AWS_PROFILE=coforge-sandbox. Optional: AWS_REGION (default: the profile's region),
-# S3_BUCKET_PREFIX (default: fleetuw-<account id>-). For `up`: TESTMAIL_NAMESPACE and
-# TESTMAIL_ALLOWED_SENDERS (needed the first time; later deploys keep the last values) and
-# COLLECTOR_SCHEDULE=ENABLED or DISABLED (default: unchanged; DISABLED when first created).
+# S3_BUCKET_PREFIX (every name's prefix, e.g. cohort2-team-natalie-underwriting-; default:
+# fleetuw-<account id>-; the same value every time). For `up`, each kept from the last deploy
+# when not set: TESTMAIL_PARAMETER_PATH (where Parameter Store holds the collector's apikey,
+# namespace and allowed-senders; first default /fleetuw/testmail/), COLLECTOR_SCHEDULE=ENABLED
+# or DISABLED (first DISABLED), WORKER_COUNT=1 or 0 for the always-on worker (first 0).
 set -euo pipefail
 
-STACK=fleetuw
-APIKEY_PARAM=/fleetuw/testmail/apikey # a SecureString, which CloudFormation cannot create
+TESTMAIL_SETTINGS="apikey namespace allowed-senders" # what the collector reads; apikey a SecureString
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 
 say() { printf '\n== %s\n' "$*"; }
@@ -39,7 +41,29 @@ cfg() {
   export AWS_REGION=$REGION AWS_DEFAULT_REGION=$REGION
   ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
   PREFIX=${S3_BUCKET_PREFIX:-fleetuw-$ACCOUNT-}
-  echo "account $ACCOUNT, region $REGION, stack $STACK, bucket prefix $PREFIX"
+  STACK="${PREFIX}pipeline"
+  echo "account $ACCOUNT, region $REGION, stack $STACK"
+}
+
+deploy() { # deploy [Parameter=value ...]: create or update the stack
+  say "Deploying stack $STACK (the first time takes 5 to 10 minutes)"
+  aws cloudformation deploy --stack-name "$STACK" \
+    --template-file "$ROOT/infra/aws/fleetuw.yaml" --capabilities CAPABILITY_IAM \
+    --no-fail-on-empty-changeset --tags project=fleetuw \
+    --parameter-overrides "BucketPrefix=$PREFIX" "AvailabilityZone=$AZ" "ImageTag=$TAG" \
+    ${PARAMS[@]+"${PARAMS[@]}"} "$@" || # bash 3.2 (macOS) calls an empty array unbound
+    { failed_events; exit 1; }
+}
+
+push_image() {
+  say "Building and pushing the worker image (linux/arm64, Dockerfile target tools)"
+  local repo
+  repo=$(output RepositoryUri)
+  aws ecr get-login-password | docker login --username AWS --password-stdin "${repo%%/*}"
+  docker buildx build --platform linux/arm64 --target tools \
+    --file "$ROOT/docker/python.Dockerfile" \
+    --build-arg "REVISION=$(git -C "$ROOT" rev-parse HEAD)" \
+    --tag "$repo:$TAG" --push "$ROOT"
 }
 
 up() {
@@ -49,36 +73,29 @@ up() {
     aws cloudformation wait stack-delete-complete --stack-name "$STACK"
   fi
   # Parameters not given keep their last value (aws cloudformation deploy's default).
-  local params=() az tag repo zip
-  [ -z "${TESTMAIL_NAMESPACE:-}" ] || params+=("TestmailNamespace=$TESTMAIL_NAMESPACE")
-  [ -z "${TESTMAIL_ALLOWED_SENDERS:-}" ] || params+=("AllowedSenders=$TESTMAIL_ALLOWED_SENDERS")
-  [ -z "${COLLECTOR_SCHEDULE:-}" ] || params+=("CollectorSchedule=$COLLECTOR_SCHEDULE")
-  if [ -z "$(stack_status)" ] && { [ -z "${TESTMAIL_NAMESPACE:-}" ] || [ -z "${TESTMAIL_ALLOWED_SENDERS:-}" ]; }; then
-    echo "first deploy: set TESTMAIL_NAMESPACE and TESTMAIL_ALLOWED_SENDERS" >&2
-    exit 1
-  fi
+  PARAMS=()
+  [ -z "${TESTMAIL_PARAMETER_PATH:-}" ] || PARAMS+=("TestmailParameterPath=$TESTMAIL_PARAMETER_PATH")
+  [ -z "${COLLECTOR_SCHEDULE:-}" ] || PARAMS+=("CollectorSchedule=$COLLECTOR_SCHEDULE")
+  local first="" zip path
+  [ -n "$(stack_status)" ] || first=1
   # Not every zone offers Bedrock's endpoint: take the first that does.
-  az=$(aws ec2 describe-vpc-endpoint-services \
+  AZ=$(aws ec2 describe-vpc-endpoint-services \
     --service-names "com.amazonaws.$REGION.bedrock-runtime" \
     --query 'ServiceDetails[0].AvailabilityZones[0]' --output text)
-  tag=$(git -C "$ROOT" rev-parse --short HEAD)
-  git -C "$ROOT" diff --quiet HEAD || tag="$tag-dirty" # uncommitted changes are in the image
+  TAG=$(git -C "$ROOT" rev-parse --short HEAD)
+  git -C "$ROOT" diff --quiet HEAD || TAG="$TAG-dirty" # uncommitted changes are in the image
 
-  say "Deploying stack $STACK (the first time takes 5 to 10 minutes)"
-  aws cloudformation deploy --stack-name "$STACK" \
-    --template-file "$ROOT/infra/aws/fleetuw.yaml" --capabilities CAPABILITY_IAM \
-    --no-fail-on-empty-changeset --tags project=fleetuw \
-    --parameter-overrides "BucketPrefix=$PREFIX" "AvailabilityZone=$az" "ImageTag=$tag" \
-    ${params[@]+"${params[@]}"} || # bash 3.2 (macOS) calls an empty array unbound
-    { failed_events; exit 1; }
-
-  say "Building and pushing the worker image (linux/arm64, Dockerfile target tools)"
-  repo=$(output RepositoryUri)
-  aws ecr get-login-password | docker login --username AWS --password-stdin "${repo%%/*}"
-  docker buildx build --platform linux/arm64 --target tools \
-    --file "$ROOT/docker/python.Dockerfile" \
-    --build-arg "REVISION=$(git -C "$ROOT" rev-parse HEAD)" \
-    --tag "$repo:$tag" --push "$ROOT"
+  # CloudFormation waits for the worker service to run the task definition's image, so the
+  # image must be in ECR before the deploy that names it. The first time, the stack creates
+  # the repository: deploy with no worker, push, then start the worker.
+  if [ -n "$first" ]; then
+    deploy WorkerCount=0
+    push_image
+    [ "${WORKER_COUNT:-0}" = 0 ] || deploy "WorkerCount=$WORKER_COUNT"
+  else
+    push_image
+    deploy ${WORKER_COUNT:+"WorkerCount=$WORKER_COUNT"}
+  fi
 
   say "Uploading the email collector's code (infra/testmail-collector)"
   zip="$(mktemp -d)/collector.zip"
@@ -89,12 +106,17 @@ with zipfile.ZipFile(sys.argv[2], "w") as z:
   aws lambda update-function-code --function-name "$(output Collector)" \
     --zip-file "fileb://$zip" --query LastModified --output text
   aws lambda wait function-updated --function-name "$(output Collector)"
-  aws ssm get-parameter --name "$APIKEY_PARAM" --query Parameter.Type --output text \
-    >/dev/null 2>&1 || echo "NOTE: no testmail API key yet. Store it before switching the" \
-    "schedule on: aws ssm put-parameter --name $APIKEY_PARAM --type SecureString --value <key>"
+  path=$(aws cloudformation describe-stacks --stack-name "$STACK" --output text \
+    --query "Stacks[0].Parameters[?ParameterKey=='TestmailParameterPath'].ParameterValue")
+  for name in $TESTMAIL_SETTINGS; do # names only: values are never read here
+    aws ssm get-parameter --name "$path$name" --query Parameter.Name --output text >/dev/null 2>&1 ||
+      echo "NOTE: no $path$name yet: store it before switching the collector on (docs/aws-runbook.md)"
+  done
 
   say "Done. For fleetuw commands on your laptop:"
   echo "export FLEETUW_ENV=aws AWS_REGION=$REGION S3_BUCKET_PREFIX=$PREFIX INTAKE_QUEUE_URL=$(output QueueUrl)"
+  echo "Always-on workers: $(aws ecs describe-services --cluster "$(output Cluster)" \
+    --services "$(output WorkerService)" --query 'services[0].desiredCount' --output text)"
 }
 
 run() {
@@ -106,9 +128,10 @@ run() {
   sg=$(output TaskSecurityGroup)
   log_group=$(output LogGroup)
 
-  say "Starting a worker task (it drains the queue, then exits)"
+  say "Starting a one-off worker task (it drains the queue, then exits)"
   task=$(aws ecs run-task --cluster "$cluster" --task-definition "$task_def" \
     --launch-type FARGATE --count 1 \
+    --overrides '{"containerOverrides":[{"name":"worker","command":["fleetuw","intake","worker","--drain"]}]}' \
     --network-configuration "awsvpcConfiguration={subnets=[$subnet],securityGroups=[$sg],assignPublicIp=DISABLED}" \
     --query 'tasks[0].taskArn' --output text)
   [ "$task" != None ] || { echo "run-task started nothing" >&2; exit 1; }
@@ -129,7 +152,6 @@ down() {
   inbox=$(output InboxBucket)
   artifacts=$(output ArtifactsBucket)
   raw=$(output RawEmailBucket)
-  PREFIX=${inbox%submissions-inbox} # the stack's own, even if S3_BUCKET_PREFIX differs now
   echo "This deletes the stack $STACK in $REGION, including the buckets $inbox,"
   echo "$artifacts and $raw, and every object in them. It cannot be undone."
   read -r -p "Type the bucket prefix ($PREFIX) to confirm: " answer
@@ -143,10 +165,10 @@ down() {
   aws cloudformation delete-stack --stack-name "$STACK"
   aws cloudformation wait stack-delete-complete --stack-name "$STACK" ||
     { failed_events; exit 1; }
-  say "Done: the stack is gone. The testmail API key ($APIKEY_PARAM) is kept: it was never in it."
+  say "Done: the stack is gone. The collector's settings in Parameter Store were never in it: kept."
 }
 
 case "${1:-}" in
   up | run | down) cfg && "$1" ;;
-  *) sed -n '2,14p' "$0" && exit 1 ;;
+  *) sed -n '2,17p' "$0" && exit 1 ;;
 esac
