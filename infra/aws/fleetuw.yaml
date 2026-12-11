@@ -15,21 +15,25 @@ Parameters:
   ImageTag:
     Type: String
     Description: The worker image's tag in the fleetuw repository (the git commit).
-  TestmailNamespace:
-    Type: String
-    Description: The testmail.app namespace the collector reads (TESTMAIL_NAMESPACE).
-    MinLength: 1
-  AllowedSenders:
+  TestmailParameterPath:
     Type: String
     Description: >-
-      Comma-separated addresses (ana@broker.com) or domains (broker.com) whose emails become
-      submissions (TESTMAIL_ALLOWED_SENDERS). Never a shared domain like gmail.com.
-    MinLength: 1
+      The Parameter Store path of the collector's settings (TESTMAIL_PARAMETER_PATH): apikey
+      (SecureString), namespace and allowed-senders, stored by hand (docs/aws-runbook.md).
+    AllowedPattern: "/.+/"
+    Default: /fleetuw/testmail/
   CollectorSchedule:
     Type: String
     Description: Whether the collector runs every minute (COLLECTOR_SCHEDULE).
     AllowedValues: [ENABLED, DISABLED]
     Default: DISABLED
+  WorkerCount:
+    Type: Number
+    Description: >-
+      Always-on intake workers (WORKER_COUNT). 1 picks up each package within seconds;
+      0 leaves the queue to `fleetuw-aws.sh run`.
+    AllowedValues: [0, 1]
+    Default: 0
 
 Mappings:
   Model:
@@ -118,21 +122,8 @@ Resources:
             Status: Enabled
             ExpirationInDays: 30
 
-  # The API key is a SecureString, which CloudFormation cannot create: it is stored once by hand
-  # at /fleetuw/testmail/apikey (docs/aws-runbook.md). These two are plain settings.
-  TestmailNamespaceParameter:
-    Type: AWS::SSM::Parameter
-    Properties:
-      Name: /fleetuw/testmail/namespace
-      Type: String
-      Value: !Ref TestmailNamespace
-
-  AllowedSendersParameter:
-    Type: AWS::SSM::Parameter
-    Properties:
-      Name: /fleetuw/testmail/allowed-senders
-      Type: String
-      Value: !Ref AllowedSenders
+  # The collector's settings stay outside the stack, under TestmailParameterPath: the API key
+  # is a SecureString, which CloudFormation cannot create, and the other two live beside it.
 
   CollectorRole:
     Type: AWS::IAM::Role
@@ -153,7 +144,7 @@ Resources:
               - Sid: ReadTestmailSettings
                 Effect: Allow
                 Action: ssm:GetParameter
-                Resource: !Sub "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/fleetuw/testmail/*"
+                Resource: !Sub "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter${TestmailParameterPath}*"
               - Sid: SaveEmails # GetObject also answers the "already saved?" HEAD
                 Effect: Allow
                 Action: [s3:PutObject, s3:GetObject]
@@ -196,13 +187,23 @@ Resources:
         Variables:
           BUCKET: !Ref RawEmailBucket
           INBOX_BUCKET: !Ref InboxBucket
-          PARAM_PREFIX: /fleetuw/testmail/
+          PARAM_PREFIX: !Ref TestmailParameterPath
       # A placeholder: the real code is over CloudFormation's 4 KB inline limit, so `up`
       # uploads it after each deploy, as it pushes the worker image.
       Code:
         ZipFile: |
           def lambda_handler(event, context):
               raise RuntimeError("collector code not uploaded: run infra/aws/fleetuw-aws.sh up")
+
+  # Lambda retries a failed or throttled scheduled run by itself; the next minute's run already
+  # does that, so a late extra run would only find nothing to do.
+  CollectorRetries:
+    Type: AWS::Lambda::EventInvokeConfig
+    Properties:
+      FunctionName: !Ref Collector
+      Qualifier: $LATEST
+      MaximumRetryAttempts: 0
+      MaximumEventAgeInSeconds: 60
 
   SchedulerRole:
     Type: AWS::IAM::Role
@@ -430,7 +431,7 @@ Resources:
         - Name: worker
           Image: !Sub "${Repository.RepositoryUri}:${ImageTag}"
           Essential: true
-          Command: [fleetuw, intake, worker, --drain]
+          Command: [fleetuw, intake, worker] # runs until stopped; `run` adds --drain
           StopTimeout: 120 # Fargate's maximum: time to finish the current message
           Environment:
             - { Name: FLEETUW_ENV, Value: aws }
@@ -446,6 +447,24 @@ Resources:
               awslogs-group: !Ref LogGroup
               awslogs-region: !Ref AWS::Region
               awslogs-stream-prefix: worker
+
+  WorkerService: # keeps WorkerCount workers running; ECS restarts one that stops
+    Type: AWS::ECS::Service
+    Properties:
+      ServiceName: fleetuw-intake-worker
+      Cluster: !Ref Cluster
+      TaskDefinition: !Ref TaskDefinition
+      LaunchType: FARGATE
+      DesiredCount: !Ref WorkerCount
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          Subnets: [!Ref Subnet]
+          SecurityGroups: [!Ref TaskSecurityGroup]
+          AssignPublicIp: DISABLED
+      # A deploy whose tasks keep failing (a missing image, say) is rolled back in minutes
+      # instead of holding the stack update for hours.
+      DeploymentConfiguration:
+        DeploymentCircuitBreaker: { Enable: true, Rollback: true }
 
 Outputs:
   QueueUrl:
@@ -468,6 +487,8 @@ Outputs:
     Value: !Ref ArtifactsBucket
   LogGroup:
     Value: !Ref LogGroup
+  WorkerService:
+    Value: !GetAtt WorkerService.Name
   RawEmailBucket:
     Value: !Ref RawEmailBucket
   Collector:

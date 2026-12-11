@@ -36,11 +36,10 @@ def test_the_aws_stack_gives_the_collector_what_its_code_reads() -> None:
     block = template.split("      Environment:\n        Variables:\n", 1)[1]
     given = set(re.findall(r"^ {10}(\w+):", block.split("\n\n", 1)[0], re.M))
     assert read <= given, f"the collector reads {read - given}, which the stack does not set"
-    prefix = re.search(r"^ +PARAM_PREFIX: (\S+)$", template, re.M)
-    assert prefix is not None
-    names = set(re.findall(r'param\("([\w-]+)"', code))
-    stored = {f"Name: {prefix.group(1)}{n}" for n in names - {"apikey"}}
-    assert all(s in template for s in stored), stored
-    assert f"APIKEY_PARAM={prefix.group(1)}apikey" in script
+    assert "PARAM_PREFIX: !Ref TestmailParameterPath" in template
+    # `up` warns about missing settings: it must check exactly the ones the code reads.
+    checked = re.search(r'^TESTMAIL_SETTINGS="([^"]+)"', script, re.M)
+    assert checked is not None
+    assert set(checked.group(1).split()) == set(re.findall(r'param\("([\w-]+)"', code))
     assert "Handler: index.lambda_handler" in template
     assert "def lambda_handler(" in code

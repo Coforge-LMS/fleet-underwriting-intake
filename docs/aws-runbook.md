@@ -17,7 +17,8 @@ S3 inbox bucket ──(event: ObjectCreated, suffix manifest.json)──▶ SQS 
                                                                     │  3 failed tries
                                                                     ├──────────────▶ fleetuw-intake-dlq
                                                                     ▼
-                               ECS Fargate task: fleetuw intake worker --drain
+                               ECS Fargate worker: the always-on service (WORKER_COUNT=1),
+                               or a one-off `fleetuw-aws.sh run` task that drains the queue
                                (private subnet, no internet; VPC endpoints only)
                                     │                         │
                                     ▼                         ▼
@@ -57,7 +58,7 @@ account and region.
 | Piece | Cost while it exists |
 |---|---|
 | 5 interface VPC endpoints (SQS, Bedrock, ECR API, ECR images, Logs), one zone | about $0.05 an hour, **$1.20 a day**, even when idle |
-| Fargate task, ARM64, 1 vCPU, 3 GB | about $0.04 an hour, only while a task runs |
+| Fargate task, ARM64, 1 vCPU, 3 GB | about $0.04 an hour while it runs: **about $1 a day with the always-on worker** (`WORKER_COUNT=1`); with 0, only during `run` |
 | Bedrock Qwen3-VL-235B | about $0.26 for the whole eval set (48 documents, `config/pricing.yaml` rate) |
 | Collector Lambda, every minute, with the schedule on | about 43,000 short runs a month: within Lambda's free tier, otherwise cents |
 | S3, SQS, ECR, CloudWatch Logs, the S3 gateway endpoint, the stack itself | cents a month at lab volume |
@@ -68,15 +69,26 @@ The endpoints are the cost that adds up. Run `down` (section 8) when you finish 
 
 ```bash
 export AWS_PROFILE=coforge-sandbox          # and AWS_REGION, if not the profile's
-# Once per account and region: the testmail API key (CloudFormation cannot create a SecureString).
-aws ssm put-parameter --name /fleetuw/testmail/apikey --type SecureString --value '<api key>'
-# The first deploy needs the email settings; later ones keep them unless you set them again.
-export TESTMAIL_NAMESPACE=<namespace> TESTMAIL_ALLOWED_SENDERS=ana@broker.com,broker.co.uk
 infra/aws/fleetuw-aws.sh up
 ```
 
-Typing the key on the command line keeps it in your shell history; to avoid that, put it in a
-file and use `--value file://key.txt`, then delete the file.
+**The collector's settings** live in Parameter Store, outside the stack (CloudFormation cannot
+create the encrypted API key, and the other two sit beside it). Store them once per account
+and region, under a path of your choice, `/fleetuw/testmail/` by default:
+
+```bash
+P=/fleetuw/testmail/
+read -rs KEY && aws ssm put-parameter --name ${P}apikey --type SecureString --value "$KEY" && unset KEY
+aws ssm put-parameter --name ${P}namespace --type String --value <testmail namespace>
+aws ssm put-parameter --name ${P}allowed-senders --type String --value ana@broker.com,broker.co.uk
+```
+
+`read -rs` waits, without showing anything, for you to paste the key and press Enter, so it
+stays out of your shell history and out of any file (a key file would also add a trailing
+newline, which testmail rejects). Allowed senders are addresses (`ana@broker.com`) or domains
+(`broker.com`); never a shared domain like `gmail.com`. To use settings stored elsewhere, for
+example by an earlier manual setup, pass their path once:
+`TESTMAIL_PARAMETER_PATH=/cohort2-team-natalie-underwriting/testmail/ infra/aws/fleetuw-aws.sh up`.
 
 The first `up` takes about 10 minutes: CloudFormation creates the resources, mostly waiting
 for the VPC endpoints, then the image is built and pushed. Later runs take a minute or two.
@@ -85,7 +97,11 @@ At the end it prints the variables your laptop needs (section 4).
 `up` does four things:
 
 1. Picks the first availability zone that offers Bedrock's endpoint (not every zone does).
-2. Deploys the stack. The command it runs:
+2. Builds the worker image and pushes it to the stack's ECR repository (section 3.5), then
+   deploys the stack. The image goes first because CloudFormation waits for the always-on
+   worker to start on the new image. On the very first deploy the repository does not exist
+   yet, so `up` deploys with no worker, pushes, then deploys again to start the worker. The
+   deploy command:
 
    ```bash
    aws cloudformation deploy --stack-name fleetuw --template-file infra/aws/fleetuw.yaml \
@@ -95,18 +111,18 @@ At the end it prints the variables your laptop needs (section 4).
 
    `CAPABILITY_IAM` acknowledges that the stack creates IAM roles. If the deploy fails, the
    script prints the failed resources and their reasons.
-3. Builds the worker image and pushes it to the stack's ECR repository (section 3.5).
-4. Uploads the email collector's code to its Lambda (section 3.7), and warns if the testmail
-   API key is not stored yet.
+3. Uploads the email collector's code to its Lambda (section 3.7), and warns about any of its
+   three settings not stored yet.
+4. Prints the variables for your laptop, and how many always-on workers run.
 
 | Parameter | Value |
 |---|---|
 | `BucketPrefix` | `S3_BUCKET_PREFIX`, default `fleetuw-<account id>-`; bucket names are global. Use the same value every time: a new prefix replaces both buckets |
 | `AvailabilityZone` | chosen by the script |
 | `ImageTag` | the git commit, with `-dirty` when there are uncommitted changes |
-| `TestmailNamespace` | `TESTMAIL_NAMESPACE`: the testmail.app namespace to read |
-| `AllowedSenders` | `TESTMAIL_ALLOWED_SENDERS`: comma-separated addresses (`ana@broker.com`) or domains (`broker.com`); never a shared domain like `gmail.com` |
+| `TestmailParameterPath` | `TESTMAIL_PARAMETER_PATH`: where Parameter Store holds the collector's `apikey`, `namespace` and `allowed-senders`; `/fleetuw/testmail/` when first created |
 | `CollectorSchedule` | `COLLECTOR_SCHEDULE`: `ENABLED` or `DISABLED`; off when first created |
+| `WorkerCount` | `WORKER_COUNT`: `1` for the always-on worker, `0` for none; 0 when first created |
 
 To see what a deploy would change before it does, without changing anything:
 
@@ -217,7 +233,9 @@ happens; ECS looks for the image only when a task starts.
 - ECS cluster `fleetuw`: only a name for Fargate tasks to run in; it costs nothing.
 - Task definition `fleetuw-intake`: Fargate, ARM64, 1 vCPU, 3 GB, the two roles, logs to the
   log group, and `StopTimeout` 120 s (Fargate's maximum: time to finish the current message
-  on stop). The container runs `fleetuw intake worker --drain` with:
+  on stop). The container runs `fleetuw intake worker`, which waits on the queue until it is
+  stopped; `run` starts it with `--drain` instead, so it exits once the queue is empty. Its
+  environment:
 
 | Variable | Value |
 |---|---|
@@ -230,12 +248,26 @@ happens; ECS looks for the image only when a task starts.
 
 A new image tag makes a new task definition revision; `run` starts the stack's current one.
 
+- ECS service `fleetuw-intake-worker`: keeps `WorkerCount` workers running in the private
+  subnet, and starts a new one if one stops. With 1, a package is picked up within seconds of
+  its manifest arriving, so emails flow through with nothing to start by hand. A deploy that
+  changes the image replaces the worker: ECS starts the new one, then stops the old one, which
+  finishes its current message first (within the 120 s stop timeout). If the new worker keeps
+  failing to start, the **circuit breaker** rolls the service back to the last working version
+  and the stack update fails in minutes, instead of waiting for hours.
+
+```bash
+WORKER_COUNT=1 infra/aws/fleetuw-aws.sh up      # start the always-on worker; 0 stops it
+aws ecs describe-services --cluster fleetuw --services fleetuw-intake-worker \
+  --query 'services[0].[desiredCount,runningCount,deployments[0].rolloutState]'
+```
+
 ### 3.7 Email front door (the collector)
 
 Brokers email the testmail.app namespace. Every minute, EventBridge Scheduler runs the Lambda
 `fleetuw-testmail-collector`, which, for each email of the last 24 hours not yet saved:
 
-1. checks the sender: on `TESTMAIL_ALLOWED_SENDERS`, and proven by testmail's SPF check for
+1. checks the sender: on the `allowed-senders` setting, and proven by testmail's SPF check for
    the From address's domain;
 2. writes the PDF and `.xlsx` attachments and the email itself (`email.eml`) to
    `<prefix>submissions-inbox/SUB-<year>-5001/` onwards (seed packages use 0001 to 0999);
@@ -249,16 +281,15 @@ An email that fails a check is saved with its reason and gets no package: `unrea
 | Piece | Details |
 |---|---|
 | Bucket `<prefix>raw-email` | private; objects deleted after 30 days |
-| Parameters `/fleetuw/testmail/namespace`, `/fleetuw/testmail/allowed-senders` | from the stack parameters |
-| Parameter `/fleetuw/testmail/apikey` | a SecureString you store once (section 3); not in the stack, so `down` keeps it |
+| Parameters `<path>apikey` (SecureString), `<path>namespace`, `<path>allowed-senders` | stored by hand (section 3); not in the stack, so `down` keeps them |
 | Lambda `fleetuw-testmail-collector` | Python 3.12, ARM64, 256 MB, 60 s, **one run at a time** (reserved concurrency 1: submission ids are picked by listing the inbox). Outside the VPC, since it needs the internet to reach testmail.app |
-| Its role | read `/fleetuw/testmail/*`; read, write and list the raw bucket; write and list the inbox; write its own logs |
+| Its role | read `<path>*` in Parameter Store; read, write and list the raw bucket; write and list the inbox; write its own logs |
 | Log group `/aws/lambda/fleetuw-testmail-collector` | kept 14 days |
 | Schedule `fleetuw-testmail-every-minute` | `rate(1 minute)`, no retries (the next minute is the retry), invoked through its own role |
 
 The stack creates the function with a placeholder, because the real file is over
 CloudFormation's 4 KB limit for inline code; `up` then uploads `lambda_function.py` (as
-`index.py`, the template's handler). Turn the schedule on once the API key is stored:
+`index.py`, the template's handler). Turn the schedule on once the three settings are stored:
 
 ```bash
 COLLECTOR_SCHEDULE=ENABLED infra/aws/fleetuw-aws.sh up     # DISABLED to stop it
@@ -276,15 +307,24 @@ aws cloudformation describe-stacks --stack-name fleetuw --query 'Stacks[0].Outpu
 ```
 
 `QueueUrl`, `DeadLetterQueueUrl`, `RepositoryUri`, `Cluster`, `TaskDefinition`, `Subnet`,
-`TaskSecurityGroup`, `InboxBucket`, `ArtifactsBucket`, `LogGroup`, `RawEmailBucket`,
-`Collector`, `CollectorLogGroup`.
+`TaskSecurityGroup`, `InboxBucket`, `ArtifactsBucket`, `LogGroup`, `WorkerService`,
+`RawEmailBucket`, `Collector`, `CollectorLogGroup`.
 
 ## 4. Run a package through the pipeline
 
-**By email:** with the schedule on, send an email with the ACORD PDFs (and the driver
-schedule `.xlsx`) from an allowed address to the testmail namespace. Within a minute the
-collector logs `"outcome": "submitted"` with its submission id; then start a worker (step 2
-below) and look for that id in the artifacts (step 3).
+**Fully automatic (a demo session):** turn on the collector and the always-on worker, then
+send an email with the ACORD PDFs (and the driver schedule `.xlsx`) from an allowed address
+to the testmail namespace:
+
+```bash
+COLLECTOR_SCHEDULE=ENABLED WORKER_COUNT=1 infra/aws/fleetuw-aws.sh up
+aws logs tail /aws/lambda/fleetuw-testmail-collector --follow   # "outcome": "submitted", SUB-<year>-50xx
+aws logs tail /ecs/fleetuw-intake --follow                      # the worker's "done" line for it
+```
+
+Within a minute the collector submits the email; seconds later the worker starts intake,
+and a few minutes after that the extract and report are in the artifacts bucket (step 3
+below). Without the always-on worker, start one with `run` (step 2 below).
 
 **From your laptop**, with a generated package:
 
@@ -301,7 +341,8 @@ aws s3 ls s3://${S3_BUCKET_PREFIX}artifacts/extraction/SUB-2026-0002/   # 3. the
 - **Step 1** renders a generated broker package from the ACORD blanks on your laptop and
   uploads it with your login. `SUB-2026-0001` is fillable (no LLM). `SUB-2026-0002` is
   flattened and `SUB-2026-0008` is scanned: both go to Bedrock.
-- **Step 2** starts one Fargate task, waits for it to stop (up to 10 minutes), then prints its
+- **Step 2** starts one Fargate task (not needed while the always-on worker runs: it picks the
+  package up by itself), waits for it to stop (up to 10 minutes), then prints its
   status, exit code and log. Exit code 0 means the queue was drained. A cold start (pulling the
   image) takes about a minute before the first log line.
 - **Step 3** lists `{run_id}.json` (the extract) and `{run_id}.report.json` (documents, DQ
@@ -332,6 +373,7 @@ uv run fleetuw intake worker --drain
 | Messages waiting, and in flight | `aws sqs get-queue-attributes --queue-url $INTAKE_QUEUE_URL --attribute-names ApproximateNumberOfMessages ApproximateNumberOfMessagesNotVisible` |
 | Failed messages | the same, with the stack output `DeadLetterQueueUrl` |
 | Running tasks | `aws ecs list-tasks --cluster fleetuw` |
+| The always-on worker | `aws ecs describe-services --cluster fleetuw --services fleetuw-intake-worker --query 'services[0].[desiredCount,runningCount,events[:3].message]'` |
 | Why a task stopped | `aws ecs describe-tasks --cluster fleetuw --tasks <task id> --query 'tasks[0].[stoppedReason,containers[0].reason,containers[0].exitCode]'` |
 | What a run cost | `cost` in its report (section 4), at the `config/pricing.yaml` rate |
 | The stack's resources and events | CloudFormation console, stack `fleetuw`, Resources and Events tabs |
@@ -351,8 +393,8 @@ aws sqs start-message-move-task --source-arn <dlq arn>
 
 ```bash
 git commit ...                     # the image tag is the commit
-infra/aws/fleetuw-aws.sh up        # new task definition revision, then the new image
-infra/aws/fleetuw-aws.sh run
+infra/aws/fleetuw-aws.sh up        # the new image, then a new task definition revision;
+                                   # the always-on worker is replaced with the new version
 ```
 
 For a change to the infrastructure, edit `infra/aws/fleetuw.yaml` and run `up`: CloudFormation
@@ -370,18 +412,20 @@ range); the change set preview in section 3 says so ("Replacement: True").
 | The first `up` failed, and the stack is `ROLLBACK_COMPLETE` | A failed first create cannot be updated. `up` deletes it and starts again by itself. |
 | `up` fails at `docker login` or the build | Docker Desktop is not running, or your login expired: `aws sso login --profile coforge-sandbox`. |
 | `run-task` mentions the ECS service-linked role | First ECS use in the account: `aws iam create-service-linked-role --aws-service-name ecs.amazonaws.com`, then retry. |
-| Task stops with `CannotPullContainerError` | The image for this tag was not pushed (the build failed after the deploy): run `up` again. If it was, check the `ecr.api`, `ecr.dkr` and S3 endpoints (section 3.4). |
+| Task stops with `CannotPullContainerError` | The image for this tag was not pushed (the build failed): run `up` again. If it was, check the `ecr.api`, `ecr.dkr` and S3 endpoints (section 3.4). |
 | Task stops with `ResourceInitializationError` | The task cannot reach ECR or Logs: check the endpoints are `available`, and that `fleetuw-endpoints` allows 443 from 10.42.0.0/16. |
 | No messages handled (`0 messages`) after a drop | The notification did not fire: check it (section 3.2), and that the drop used the stack's prefix and region. |
 | Log shows `AccessDenied` on `bedrock:InvokeModel` | Model access is missing in this region, or the template's model ID does not match `config/models/aws.yaml` (the test in section 3.3 checks this). |
 | Log shows `AccessDenied` on S3 (`HeadObject`, `PutObject`) | The drop used a different prefix from the stack's: compare `S3_BUCKET_PREFIX` with the `InboxBucket` output. |
 | An LLM call hangs, then fails connecting to a non-AWS host | A library tried the internet, which the subnet has none of. Note the host from the log; LiteLLM's model list download is already off (`LITELLM_LOCAL_MODEL_COST_MAP`). |
+| `up` fails with the worker service "circuit breaker" or `ServiceDeploymentFailed` | The new worker kept failing to start; the service is back on the last working version. Its stop reason: `aws ecs describe-services --cluster fleetuw --services fleetuw-intake-worker --query 'services[0].events[:5].message'`, then the task's log. |
+| The always-on worker keeps restarting | It exits with an error at start: read the log (`aws logs tail /ecs/fleetuw-intake --since 30m`). A missing setting, like `INTAKE_QUEUE_URL`, means re-run `up`. |
 | Messages run twice | Two workers ran while the queue's visibility timeout was short. The stack sets 900 s; check `VisibilityTimeout` (section 3.2). |
 | A run is cut off when the task stops | ECS stopped the task: the worker finishes its message only within the 120 s stop timeout. The message is redelivered after the visibility timeout. |
 | `down` fails deleting a bucket | Something wrote to it after it was emptied (the collector, if its schedule is on): run `down` again. |
-| `up` says "first deploy: set TESTMAIL_NAMESPACE and TESTMAIL_ALLOWED_SENDERS" | The stack's first deploy needs both (section 3). |
+| `up` prints "NOTE: no <path>... yet" | A collector setting is missing at the stack's path: store it (section 3), or point the stack at where they are with `TESTMAIL_PARAMETER_PATH`. |
 | The deploy fails on the Lambda's reserved concurrency | Reserving 1 would take the account below its unreserved minimum. Ask the cloud team for a higher Lambda concurrency quota. |
-| Collector log: `ParameterNotFound` for `/fleetuw/testmail/apikey` | Store the API key (section 3). |
+| Collector log: `ParameterNotFound` | A setting is missing at the stack's path (the NOTE above). |
 | Collector log: `collector code not uploaded` | The placeholder ran: the upload after the deploy failed. Run `up` again. |
 | Collector log: `testmail API: ...` | The key or namespace is wrong, or testmail is down. The next minute retries. |
 | An email shows `rejected-sender` or `unverified-sender` | Not on the allowed list, or testmail's SPF check did not prove the From domain (section 3.7). |
@@ -396,8 +440,9 @@ infra/aws/fleetuw-aws.sh down
 It asks you to type the stack's bucket prefix, empties **the three buckets (inbox, artifacts,
 raw email), deleting every object in them** (CloudFormation deletes only empty buckets), then
 deletes the stack, which removes everything else, the collector and its schedule included; the
-image repository is emptied with it. The testmail API key parameter is not part of the stack,
-so it stays; delete it with `aws ssm delete-parameter --name /fleetuw/testmail/apikey`. It takes 5 to 10 minutes, mostly
+image repository is emptied with it. The collector's three settings in Parameter Store are
+not part of the stack, so they stay; delete them with `aws ssm delete-parameters --names
+<path>apikey <path>namespace <path>allowed-senders` if you no longer need them. It takes 5 to 10 minutes, mostly
 the VPC endpoints. Copy any extracts or reports you want to keep first:
 
 ```bash
