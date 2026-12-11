@@ -18,7 +18,7 @@ import pytest
 from fleetuw.adapters.storage.s3_boto import S3ObjectStore
 from fleetuw.agents.intake import intake_input
 from fleetuw.contracts.manifest import SubmissionManifest
-from tests.support.aws import FakeS3Client
+from tests.support.aws import FakeS3Client, client_error
 
 _PATH = Path(__file__).resolve().parents[2] / "infra/testmail-collector/lambda_function.py"
 _SPEC = importlib.util.spec_from_file_location("testmail_collector", _PATH)
@@ -61,6 +61,8 @@ BROKER_EMAIL = _email(
 )
 NO_PDF_EMAIL = _email(("drivers.xlsx", XLSX, XLSX_TYPE))
 STRANGER_EMAIL = _email(("a.pdf", PDF, ("application", "pdf")), sender="stranger@evil.example")
+# The stdlib parser raises IndexError on this From header.
+GARBLED_EMAIL = b'From: "\nSubject: x\n\nhi'
 # A listed From address, but SPF proves only that evil.example's servers sent it.
 SPOOFED_EMAIL = _email(
     ("a.pdf", PDF, ("application", "pdf")),
@@ -68,10 +70,21 @@ SPOOFED_EMAIL = _email(
 )
 
 
-def _run(client: FakeS3Client, raw: bytes) -> dict[str, int]:
+def _run(client: FakeS3Client, *raws: bytes | None) -> dict[str, int]:
+    """One testmail email per ``raws`` entry (ids e1, e2, …); None: its download fails."""
+    by_url = {f"https://dl/e{i}": raw for i, raw in enumerate(raws, start=1)}
+
     def fetch_json(url: str) -> dict[str, Any]:
-        email = {"id": "e1", "timestamp": NOW_MS, "downloadUrl": "https://dl/e1", "SPF": "pass"}
-        return {"result": "success", "emails": [email]}
+        emails = [
+            {"id": u.rsplit("/", 1)[1], "timestamp": NOW_MS, "downloadUrl": u} for u in by_url
+        ]
+        return {"result": "success", "emails": emails}
+
+    def fetch_bytes(url: str) -> bytes:
+        raw = by_url[url]
+        if raw is None:
+            raise TimeoutError("The read operation timed out")
+        return raw
 
     result: dict[str, int] = collector.collect(
         s3=client,
@@ -82,7 +95,7 @@ def _run(client: FakeS3Client, raw: bytes) -> dict[str, int]:
         senders=SENDERS,
         now_ms=NOW_MS,
         fetch_json=fetch_json,
-        fetch_bytes=lambda url: raw,
+        fetch_bytes=fetch_bytes,
     )
     return result
 
@@ -91,7 +104,7 @@ def _inbox_keys(client: FakeS3Client) -> list[str]:
     return [k for b, k in client.objects if b == INBOX]
 
 
-def _manifest(client: FakeS3Client, sid: str = "SUB-2026-0001") -> SubmissionManifest:
+def _manifest(client: FakeS3Client, sid: str = "SUB-2026-5001") -> SubmissionManifest:
     body = client.objects[(INBOX, f"{sid}/manifest.json")]["Body"]
     return SubmissionManifest.model_validate_json(body)
 
@@ -108,32 +121,51 @@ def test_collect_unpacks_pdf_and_xlsx_at_safe_names_and_skips_other_attachments(
     _run(client, BROKER_EMAIL)
 
     assert set(_inbox_keys(client)) == {
-        "SUB-2026-0001/ACORD_125_1.pdf",
-        "SUB-2026-0001/drivers.xlsx",
-        "SUB-2026-0001/email.eml",
-        "SUB-2026-0001/manifest.json",
+        "SUB-2026-5001/ACORD_125_1.pdf",
+        "SUB-2026-5001/drivers.xlsx",
+        "SUB-2026-5001/email.eml",
+        "SUB-2026-5001/manifest.json",
     }
 
 
 def test_collect_writes_the_manifest_after_every_package_file(client: FakeS3Client) -> None:
     _run(client, BROKER_EMAIL)
 
-    assert _inbox_keys(client)[-1] == "SUB-2026-0001/manifest.json"
+    assert _inbox_keys(client)[-1] == "SUB-2026-5001/manifest.json"
 
 
-def test_collect_saves_the_raw_email_after_the_manifest(client: FakeS3Client) -> None:
+def test_collect_saves_the_raw_email_before_the_manifest(client: FakeS3Client) -> None:
+    _run(client, BROKER_EMAIL)
+    order = list(client.objects)
+
+    assert order.index((RAW, RAW_KEY)) < order.index((INBOX, "SUB-2026-5001/manifest.json"))
+
+
+def test_collect_manifest_put_failure_is_not_resubmitted_under_a_new_id(
+    client: FakeS3Client,
+) -> None:
+    real_put = client.put_object
+
+    def put_object(**kw: Any) -> dict[str, Any]:
+        if kw["Key"].endswith("manifest.json"):
+            raise client_error("SlowDown", "PutObject")
+        return real_put(**kw)
+
+    client.put_object = put_object  # type: ignore[method-assign]
     _run(client, BROKER_EMAIL)
 
-    assert list(client.objects)[-1] == (RAW, RAW_KEY)
+    _run(client, BROKER_EMAIL)
+
+    assert [k for k in _inbox_keys(client) if not k.startswith("SUB-2026-5001/")] == []
 
 
 async def test_collect_package_is_accepted_by_intake_input(client: FakeS3Client) -> None:
     _run(client, BROKER_EMAIL)
     store = S3ObjectStore(client=client, bucket_prefix=PREFIX)
 
-    inp = await intake_input(store, "SUB-2026-0001/manifest.json")
+    inp = await intake_input(store, "SUB-2026-5001/manifest.json")
 
-    assert inp.submission_id == "SUB-2026-0001"
+    assert inp.submission_id == "SUB-2026-5001"
 
 
 async def test_collect_manifest_sha256_matches_the_stored_pdf(client: FakeS3Client) -> None:
@@ -141,7 +173,7 @@ async def test_collect_manifest_sha256_matches_the_stored_pdf(client: FakeS3Clie
     store = S3ObjectStore(client=client, bucket_prefix=PREFIX)
     listed = {f.name: f.sha256 for f in _manifest(client).files}
 
-    stored = await store.stat("submissions-inbox", "SUB-2026-0001/ACORD_125_1.pdf")
+    stored = await store.stat("submissions-inbox", "SUB-2026-5001/ACORD_125_1.pdf")
 
     assert (stored.sha256 if stored else None) == listed["ACORD_125_1.pdf"]
 
@@ -154,11 +186,19 @@ def test_collect_manifest_takes_the_insured_name_from_the_subject(client: FakeS3
 
 # ---------- submission ids ----------
 def test_collect_numbers_after_the_highest_submission_of_the_year(client: FakeS3Client) -> None:
-    client.objects[(INBOX, "SUB-2026-0007/manifest.json")] = {"Body": b"{}", "Metadata": {}}
+    client.objects[(INBOX, "SUB-2026-5007/manifest.json")] = {"Body": b"{}", "Metadata": {}}
 
     _run(client, BROKER_EMAIL)
 
-    assert (INBOX, "SUB-2026-0008/manifest.json") in client.objects
+    assert (INBOX, "SUB-2026-5008/manifest.json") in client.objects
+
+
+def test_collect_numbers_above_the_seed_packages(client: FakeS3Client) -> None:
+    client.objects[(INBOX, "SUB-2026-0101/manifest.json")] = {"Body": b"{}", "Metadata": {}}
+
+    _run(client, BROKER_EMAIL)
+
+    assert (INBOX, "SUB-2026-5001/manifest.json") in client.objects
 
 
 # ---------- emails that make no package ----------
@@ -179,7 +219,38 @@ def test_collect_second_run_submits_nothing(client: FakeS3Client) -> None:
 
     result = _run(client, BROKER_EMAIL)
 
-    assert result == {"listed": 1, "saved": 0, "submitted": 0}
+    assert result == {"listed": 1, "saved": 0, "submitted": 0, "failed": 0}
+
+
+# ---------- one bad email doesn't stop the others ----------
+def test_collect_garbled_email_is_saved_as_unreadable(client: FakeS3Client) -> None:
+    _run(client, GARBLED_EMAIL)
+
+    assert client.objects[(RAW, RAW_KEY)]["Metadata"]["outcome"] == "unreadable"
+
+
+def test_collect_garbled_email_does_not_stop_the_next_one(client: FakeS3Client) -> None:
+    _run(client, GARBLED_EMAIL, BROKER_EMAIL)
+
+    assert (INBOX, "SUB-2026-5001/manifest.json") in client.objects
+
+
+def test_collect_failed_download_does_not_stop_the_next_one(client: FakeS3Client) -> None:
+    _run(client, None, BROKER_EMAIL)
+
+    assert (INBOX, "SUB-2026-5001/manifest.json") in client.objects
+
+
+def test_collect_failed_download_is_left_for_the_next_run(client: FakeS3Client) -> None:
+    _run(client, None)
+
+    assert (RAW, RAW_KEY) not in client.objects
+
+
+def test_collect_counts_a_failed_download(client: FakeS3Client) -> None:
+    result = _run(client, None, BROKER_EMAIL)
+
+    assert result == {"listed": 2, "saved": 1, "submitted": 1, "failed": 1}
 
 
 # ---------- sender check ----------
@@ -220,6 +291,11 @@ def test_collect_spoofed_from_address_is_saved_as_unverified(client: FakeS3Clien
             "Authentication-Results: inbox.testmail.app; spf=pass smtp.mailfrom=a@Broker.com",
             "broker.com",
         ),
+        (
+            "Authentication-Results: inbox.testmail.app; spf=pass (sender IP is 1.2.3.4) "
+            "smtp.mailfrom=broker.com",
+            "broker.com",
+        ),
         ("Authentication-Results: inbox.testmail.app; spf=fail smtp.mailfrom=gmail.com", None),
         ("Authentication-Results: mx.evil.example; spf=pass smtp.mailfrom=broker.com", None),
         (
@@ -229,7 +305,15 @@ def test_collect_spoofed_from_address_is_saved_as_unverified(client: FakeS3Clien
         ),
         ("Subject: no stamp", None),
     ],
-    ids=["gmail", "address-form", "spf-fail", "other-server", "forged-lower-stamp", "no-stamp"],
+    ids=[
+        "gmail",
+        "address-form",
+        "with-comment",
+        "spf-fail",
+        "other-server",
+        "forged-lower-stamp",
+        "no-stamp",
+    ],
 )
 def test_spf_domain_trusts_only_testmails_topmost_stamp(headers: str, expected: str | None) -> None:
     msg = BytesParser(policy=default_policy).parsebytes(f"{headers}\n\nhi".encode())
@@ -278,8 +362,9 @@ def test_sender_is_the_one_from_address(from_header: str, expected: str | None) 
         (["C:\\docs\\y.pdf"], ["y.pdf"]),
         (["#.pdf"], ["attachment.pdf"]),
         (["report.docx"], []),
+        (["x" * 300 + ".pdf"], ["x" * 100 + ".pdf"]),
     ],
-    ids=["duplicates", "unix-path", "windows-path", "no-safe-stem", "unsupported-type"],
+    ids=["duplicates", "unix-path", "windows-path", "no-safe-stem", "unsupported-type", "long"],
 )
 def test_attachments_names_are_safe_and_unique(filenames: list[str], expected: list[str]) -> None:
     raw = _email(*[(n, PDF, ("application", "pdf")) for n in filenames])

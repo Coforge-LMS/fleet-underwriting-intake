@@ -5,20 +5,29 @@ tag) from testmail's JSON API and, for each one not yet in the raw-email bucket:
 
 1. unpacks its PDF and ``.xlsx`` attachments into ``{INBOX_BUCKET}/{SID}/``, with the email
    itself as ``email.eml``;
-2. writes ``{SID}/manifest.json`` last: that PUT starts intake (S3 event → SQS → worker);
-3. saves the raw email to the raw-email bucket at ``{YYYY-MM-DD}/{testmail id}.eml``.
+2. saves the raw email to the raw-email bucket at ``{YYYY-MM-DD}/{testmail id}.eml``, which
+   marks it done;
+3. writes ``{SID}/manifest.json`` last: that PUT starts intake (S3 event → SQS → worker).
 
-The raw email goes last because its presence marks an email done: a run that fails part way
-is redone by the next one. An email gets no package (it is saved, with the reason in its
-``outcome`` metadata) when its sender is not allowed, or when it has no PDF (intake would
-have nothing to read).
+A run that fails before step 2 is redone by the next one (an orphan folder without a manifest
+starts nothing). One that fails between steps 2 and 3 loses that submission, logged as
+``failed``: resend the email. The other order would make every later run submit it again,
+under a new id, as a new paid intake run. Each email is handled on its own, so a failed
+download or S3 call leaves it for the next run without holding up the others.
+
+An email gets no package (it is saved, with the reason in its ``outcome`` metadata) when it
+can't be parsed (``unreadable``), its sender is not allowed (``rejected-sender``) or not
+proven (``unverified-sender``), or it has no PDF (``no-pdf``: intake would have nothing to
+read). Submission ids start at ``SUB-{year}-5001``; lower ones belong to the seed packages
+``fleetuw inbox drop`` writes.
 
 Allowed senders: the comma-separated ``allowed-senders`` parameter. An entry is an exact
 address (``ana@broker.com``) or a domain (``broker.com``) for everyone at it; never list a
 shared domain like ``gmail.com``. The From address is also checked against testmail's own
 stamp, the topmost ``Authentication-Results`` header (``inbox.testmail.app; spf=pass
-smtp.mailfrom=gmail.com``): testmail checks SPF only (no DKIM, no DMARC), so the SPF-passing
-domain must be the From address's domain, or the From line may be forged.
+smtp.mailfrom=gmail.com``): the SPF-passing domain must be the From address's domain, or
+the From line may be forged. testmail's stamp has no DKIM or DMARC result, and its API's
+``dkim`` field said ``none`` for a properly signed Gmail email, so DKIM is not used.
 
 - The free plan keeps emails for one day, so each run looks back 24 hours.
 - Each email's ``downloadUrl`` works without the API key: it is never logged.
@@ -64,8 +73,13 @@ MANIFEST_NAME = "manifest.json"
 UNKNOWN = "UNKNOWN"
 _UNSAFE = re.compile(r"[^A-Za-z0-9_.-]+")  # the manifest's file-name pattern, inverted
 _SID_KEY = re.compile(r"^SUB-\d{4}-(\d{4})/")
+FIRST_SID = 5001  # email submissions; 0001-0999 are the seed packages ``inbox drop`` writes
+MAX_STEM = 100  # attachment names: keeps S3 keys far below their 1024-byte limit
 TESTMAIL_SERVER = "inbox.testmail.app"
-_SPF_PASS = re.compile(r"\bspf=pass\s+smtp\.mailfrom=(?:[^@\s;]*@)?([^\s;]+)", re.IGNORECASE)
+# ``spf=pass``, an optional RFC 8601 comment, then ``smtp.mailfrom=`` (a domain or address).
+_SPF_PASS = re.compile(
+    r"\bspf=pass\b(?:\s*\([^)]*\))?\s+smtp\.mailfrom=(?:[^@\s;]*@)?([^\s;]+)", re.IGNORECASE
+)
 
 FetchJson = Callable[[str], dict[str, Any]]
 FetchBytes = Callable[[str], bytes]
@@ -150,7 +164,7 @@ def attachments(msg: Message) -> Files:
         data = part.get_payload(decode=True) if accepted else None
         if accepted is None or not isinstance(data, bytes):
             continue
-        stem = _UNSAFE.sub("_", stem).strip("_.") or "attachment"
+        stem = _UNSAFE.sub("_", stem).strip("_.")[:MAX_STEM] or "attachment"
         name, n = f"{stem}{ext.lower()}", 2
         while name in files:
             name, n = f"{stem}-{n}{ext.lower()}", n + 1
@@ -189,11 +203,12 @@ def parse_senders(value: str) -> frozenset[str]:
 
 
 def next_submission_id(s3: Any, bucket: str, year: int) -> str:
-    """``SUB-{year}-NNNN``, one past the highest folder of that year in the inbox."""
+    """``SUB-{year}-NNNN``: one past the year's highest inbox folder, and at least
+    ``FIRST_SID``, so seed packages keep their own ids."""
     # shortcut: lists every key of the year and assumes one run at a time (reserved
     # concurrency 1); move to an atomic counter if the inbox grows or runs overlap.
     prefix = f"SUB-{year}-"
-    taken = [0]
+    taken = [FIRST_SID - 1]
     for page in s3.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=prefix):
         taken += [int(m[1]) for o in page.get("Contents", []) if (m := _SID_KEY.match(o["Key"]))]
     if max(taken) >= 9999:
@@ -226,36 +241,33 @@ def manifest(sid: str, insured_name: str, received_at: datetime, files: Files) -
     ).encode()
 
 
-def submit(
+def write_package(
     s3: Any, inbox: str, raw: bytes, received_ms: int, senders: frozenset[str]
-) -> tuple[str | None, str]:
-    """Write the email's package to the inbox, manifest last: ``(sid, "submitted")``, or
-    ``(None, why not)``."""
-    msg = BytesParser(policy=policy.default).parsebytes(raw)
-    address = sender(msg)
+) -> tuple[str | None, str, bytes | None]:
+    """Write the email's files to the inbox: ``(sid, "submitted", manifest)``, or
+    ``(None, why not, None)``. The caller saves the raw email, then puts the manifest."""
+    try:  # the stdlib parser raises on some garbled headers (``From: "``: IndexError)
+        msg = BytesParser(policy=policy.default).parsebytes(raw)
+        address = sender(msg)
+        stamped = spf_domain(msg)
+        files = attachments(msg)
+        insured = str(msg["subject"] or "").strip() or UNKNOWN
+    except Exception:
+        return None, "unreadable", None
     if address is None or not allowed(address, senders):
-        return None, "rejected-sender"
+        return None, "rejected-sender", None
     # shortcut: exact domain match (strict alignment); a broker whose mail servers send as a
     # subdomain (bounce.broker.com) fails, so compare registered domains if that happens.
-    if spf_domain(msg) != address.rsplit("@", 1)[1]:
-        return None, "unverified-sender"
-    files = attachments(msg)
+    if stamped != address.rsplit("@", 1)[1]:
+        return None, "unverified-sender", None
     if not any(kind == "pdf" for _, kind, _ in files.values()):
-        return None, "no-pdf"
+        return None, "no-pdf", None
     files[EMAIL_NAME] = (raw, "email", EML)
     received_at = datetime.fromtimestamp(received_ms / 1000, tz=UTC)
     sid = next_submission_id(s3, inbox, received_at.year)
     for name, (data, _, ctype) in files.items():
         _put(s3, inbox, f"{sid}/{name}", data, ctype)
-    insured = str(msg["subject"] or "").strip() or UNKNOWN
-    _put(
-        s3,
-        inbox,
-        f"{sid}/{MANIFEST_NAME}",
-        manifest(sid, insured, received_at, files),
-        "application/json",
-    )
-    return sid, "submitted"
+    return sid, "submitted", manifest(sid, insured, received_at, files)
 
 
 def collect(
@@ -272,27 +284,36 @@ def collect(
 ) -> dict[str, int]:
     """Submit and save every recent email not yet in ``bucket``; returns the counts."""
     emails = list_emails(apikey, namespace, now_ms - LOOKBACK_MS, fetch_json)
-    saved = submitted = 0
+    saved = submitted = failed = 0
     for email in emails:
         key = object_key(email)
-        if _exists(s3, bucket, key):
+        try:  # one failed download or S3 call must not hold up the other emails
+            if _exists(s3, bucket, key):
+                continue
+            raw = fetch_bytes(email["downloadUrl"])
+            sid, outcome, cover = write_package(s3, inbox, raw, email["timestamp"], senders)
+            meta = {
+                "testmail-id": str(email["id"]),
+                "spf": str(email.get("SPF", "")),
+                "dkim": str(email.get("dkim", "")),
+                "submission-id": sid or "",
+                "outcome": outcome,
+            }
+            # Done before the manifest: a failure between the two loses one submission
+            # (logged) rather than letting every later run submit it again under a new id.
+            _put(s3, bucket, key, raw, EML, meta)
+            saved += 1
+            if sid is not None and cover is not None:
+                _put(s3, inbox, f"{sid}/{MANIFEST_NAME}", cover, "application/json")
+                submitted += 1
+        except Exception as e:  # the message never holds the download URL
+            failed += 1
+            print(json.dumps({"failed": key, "error": f"{type(e).__name__}: {e}"}))
             continue
-        raw = fetch_bytes(email["downloadUrl"])
-        sid, outcome = submit(s3, inbox, raw, email["timestamp"], senders)
-        meta = {
-            "testmail-id": str(email["id"]),
-            "spf": str(email.get("SPF", "")),
-            "dkim": str(email.get("dkim", "")),
-            "submission-id": sid or "",
-            "outcome": outcome,
-        }
-        _put(s3, bucket, key, raw, EML, meta)  # last: marks the email done
-        saved += 1
-        submitted += sid is not None
         print(
             json.dumps({"saved": key, "bytes": len(raw), "outcome": outcome, "submission_id": sid})
         )
-    return {"listed": len(emails), "saved": saved, "submitted": submitted}
+    return {"listed": len(emails), "saved": saved, "submitted": submitted, "failed": failed}
 
 
 def lambda_handler(event: object, context: object) -> dict[str, int]:

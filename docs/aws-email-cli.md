@@ -138,9 +138,11 @@ aws lambda put-function-concurrency --function-name $P-testmail-collector \
   --reserved-concurrent-executions 1
 ```
 
-If `put-function-concurrency` says it would take the account below its unreserved minimum,
-the sandbox's concurrency limit is low: skip it and keep the schedule at one run a minute
-(runs take about a second, so overlaps are very unlikely).
+Don't run the collector without this. Two overlapping runs (a slow run, or Lambda retrying a
+failed one) can give two emails the same submission id, and one package then overwrites the
+other. If `put-function-concurrency` says it would take the account below its unreserved
+minimum, ask the cloud team for a higher Lambda concurrency quota before turning the
+schedule on.
 
 **Later code changes** (after editing `lambda_function.py`):
 
@@ -163,10 +165,12 @@ aws lambda invoke --function-name $P-testmail-collector --payload '{}' \
 aws s3 ls s3://$P-submissions-inbox/ --recursive
 ```
 
-Expect `{"listed": N, "saved": N, "submitted": 1}` and a `SUB-2026-NNNN/` folder holding the
-PDF, `email.eml` and `manifest.json`. A second invoke prints `"saved": 0`. Emails from the
-last 24 hours that are already in the old bucket get handled again here (the new bucket is
-empty); that's harmless until the inbox notification of step 8 exists.
+Expect `"submitted"` of at least 1, `"failed": 0`, and a `SUB-2026-5001/` folder (email
+submissions start at 5001; lower ids belong to the seed packages) holding the PDF,
+`email.eml` and `manifest.json`. `submitted` is more than 1 when earlier emails from allowed
+senders are still in testmail (it keeps 24 hours): the new bucket is empty, so they are
+handled again. That's harmless until the inbox notification of step 8 exists. A second
+invoke prints `"saved": 0`.
 
 ---
 
