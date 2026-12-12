@@ -23,5 +23,10 @@ tiers:
 
 # No max_concurrency: Bedrock takes parallel calls (intake runs up to 4 documents at once).
 
+# Page images per request, in base64 MB. Bedrock's Qwen3-VL rejects a larger request ("Request
+# exceeds the maximum allowed size"): 3.37 MB passed and 4.48 MB failed (2026-12-11). Pages go
+# as grayscale JPEG, at lower dpi or quality until they fit (documents/identify.page_images).
+max_request_mb: 3.2
+
 confidence:
   vision_llm: 0.8

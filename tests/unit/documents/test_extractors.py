@@ -231,8 +231,44 @@ async def test_vision_refuses_more_pages_than_the_context_holds(
         d for d in _docs(fake_renderer, world, PdfVariant.SCANNED)
         if len(sorted_page_text(d[2])) > 1
     )  # fmt: skip
-    monkeypatch.setattr(extractors, "page_pngs", _never_render)  # refused before rendering
+    monkeypatch.setattr(extractors, "page_images", _never_render)  # refused before rendering
     with pytest.raises(ExtractionFailedError, match="context"):
+        await ex.extract(pdf, form=spec, variant=PdfVariant.SCANNED, idempotency_key=_key(name))
+    assert llm.requests == []
+
+
+def _capped(mb: float) -> ModelsConfig:
+    return ModelsConfig.model_validate(
+        {"tiers": {"extract_vision": {"model": QWEN, "max_tokens": 1000}}, "max_request_mb": mb}
+    )
+
+
+async def test_a_capped_request_sends_jpeg_pages_within_the_cap(
+    fake_renderer: AcordRenderer, world: World, answers: dict[Any, Any]
+) -> None:
+    # Bedrock's Qwen3-VL rejects a request over about 4 MB; lossless scan pages are 3-4 MB each.
+    llm = ScriptedLLM(perfect_reader(answers))
+    ex = LlmFormExtractor(SETTINGS, llm_provider=llm, models=_capped(1.0))
+    name, spec, pdf = next(
+        d for d in _docs(fake_renderer, world, PdfVariant.SCANNED) if "129" in d[0]
+    )
+
+    await ex.extract(pdf, form=spec, variant=PdfVariant.SCANNED, idempotency_key=_key(name))
+
+    images = [b["source"] for b in blocks(llm.requests[0]) if b["type"] == "image"]
+    assert {i["media_type"] for i in images} == {"image/jpeg"}
+    assert len(images) == len(sorted_page_text(pdf))
+    assert sum(len(i["data"]) for i in images) <= 1_000_000
+
+
+async def test_pages_that_cannot_fit_the_cap_fail_the_read_without_a_call(
+    fake_renderer: AcordRenderer, world: World, answers: dict[Any, Any]
+) -> None:
+    llm = ScriptedLLM(perfect_reader(answers))
+    ex = LlmFormExtractor(SETTINGS, llm_provider=llm, models=_capped(0.001))
+    name, spec, pdf = next(d for d in _docs(fake_renderer, world, PdfVariant.SCANNED))
+
+    with pytest.raises(ExtractionFailedError, match="request limit"):
         await ex.extract(pdf, form=spec, variant=PdfVariant.SCANNED, idempotency_key=_key(name))
     assert llm.requests == []
 
